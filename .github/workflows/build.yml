@@ -24,12 +24,15 @@ jobs:
   # For a release, writes the tag's version into the .toc, Cargo.toml and
   # Cargo.lock, commits that to the branch the run started from (main for a
   # tag push) and hands the new commit to the build jobs. Otherwise it only
-  # passes the triggering commit through.
+  # passes the triggering commit through. Either way it says whether an earlier
+  # run built the Mac app from the same files.
   version:
     name: Version
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
+      mac-key: ${{ steps.mac-key.outputs.key }}
+      mac-built: ${{ steps.mac-built.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,6 +55,23 @@ jobs:
         env:
           BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.repository.default_branch }}
 
+      # The Mac app is kept in the cache under a name made from all it is built from:
+      # the companion's folder, the icon and this file, as git names their contents.
+      # The same name means the same app, so a run that finds it there builds none.
+      - name: Name what the Mac app is built from
+        id: mac-key
+        run: |
+          git rev-parse HEAD:companion HEAD:assets/icon-512.png HEAD:.github/workflows/build.yml
+          echo "key=mac-app-$(git rev-parse HEAD:companion HEAD:assets/icon-512.png HEAD:.github/workflows/build.yml | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the Mac app built already
+        id: mac-built
+        uses: actions/cache/restore@v6
+        with:
+          path: dist/Nai-Ma-Speak-macos.zip
+          key: ${{ steps.mac-key.outputs.key }}
+          lookup-only: true
+
   companion:
     name: Companion (${{ matrix.name }})
     needs: version
@@ -64,16 +84,12 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             exe: nai-ma-speak.exe
-          # One job builds both Mac architectures and joins them with lipo,
-          # so only one macOS runner is queued.
-          - name: macos-universal
-            os: macos-latest
-            target: aarch64-apple-darwin,x86_64-apple-darwin
-            exe: nai-ma-speak
+            file: nai-ma-speak-windows-x64.exe
           - name: linux-x64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             exe: nai-ma-speak
+            file: nai-ma-speak-linux-x64
     defaults:
       run:
         shell: bash
@@ -105,37 +121,72 @@ jobs:
         run: cargo test --locked
 
       - name: Build
-        run: |
-          for t in ${MATRIX_TARGET//,/ }; do
-            cargo build --release --locked --target "$t"
-          done
-        env:
-          MATRIX_TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
-      # Windows and Linux get the program itself. macOS gets the app bundle, zipped: the
-      # bundle is what gives the app its icon, its name and its own permissions.
+      # Windows and Linux get the program itself.
       - name: Package
         run: |
           mkdir -p ../dist
-          bins=()
-          for t in ${MATRIX_TARGET//,/ }; do bins+=("target/$t/release/${{ matrix.exe }}"); done
-          case "${{ runner.os }}" in
-            Windows) cp "${bins[0]}" ../dist/nai-ma-speak-windows-x64.exe ;;
-            Linux) cp "${bins[0]}" ../dist/nai-ma-speak-linux-x64 ;;
-            macOS)
-              lipo -create -output target/universal "${bins[@]}"
-              COMPANION_BINARY=target/universal ./macos-app.sh target/app
-              ditto -c -k --keepParent "target/app/Nai Ma Speak.app" ../dist/Nai-Ma-Speak-macos.zip ;;
-          esac
-        env:
-          MATRIX_TARGET: ${{ matrix.target }}
+          cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" "../dist/${{ matrix.file }}"
 
-      # Archived, so the macOS zip arrives in the release job as the file it is: an
-      # artifact that is itself a zip gets unpacked on download.
       - uses: actions/upload-artifact@v7
         with:
           name: companion-${{ matrix.name }}
           path: dist/*
+
+  # macOS gets the app bundle, zipped: the bundle is what gives the app its icon, its
+  # name and its own permissions. One job builds for both kinds of Mac and joins the
+  # two with lipo. It is skipped when an earlier run built the app from the same
+  # files, which the release job then takes from the cache: a commit that leaves the
+  # companion alone needs no Mac machine.
+  mac:
+    name: Companion (macos-universal)
+    needs: version
+    if: needs.version.outputs.mac-built != 'true'
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: companion
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: companion -> target
+          key: macos-universal
+
+      - name: Build
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target"
+          done
+
+      - name: Package
+        run: |
+          lipo -create -output target/universal target/{aarch64,x86_64}-apple-darwin/release/nai-ma-speak
+          COMPANION_BINARY=target/universal ./macos-app.sh target/app
+          mkdir -p ../dist
+          ditto -c -k --keepParent "target/app/Nai Ma Speak.app" ../dist/Nai-Ma-Speak-macos.zip
+
+      # Archived, so the zip arrives in the release job as the file it is: an artifact
+      # that is itself a zip gets unpacked on download.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: companion-macos-universal
+          path: dist/*
+
+      - name: Keep the Mac app for later runs
+        uses: actions/cache/save@v6
+        with:
+          path: dist/Nai-Ma-Speak-macos.zip
+          key: ${{ needs.version.outputs.mac-key }}
 
   addon:
     name: Addon
@@ -162,13 +213,23 @@ jobs:
   # or a manual run given a tag (which creates the tag on the version commit).
   release:
     name: Release
-    needs: [version, companion, addon]
+    needs: [version, companion, mac, addon]
+    # Runs with the Mac job skipped too, which a job that needs it would not otherwise.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      - name: Take the Mac app an earlier run built
+        if: needs.version.outputs.mac-built == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: dist/Nai-Ma-Speak-macos.zip
+          key: ${{ needs.version.outputs.mac-key }}
+          fail-on-cache-miss: true
 
       - name: Zip the addon
         run: |
