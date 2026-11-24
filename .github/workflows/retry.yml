@@ -1,0 +1,41 @@
+name: Retry
+
+# GitHub at times has no machine to give a job, a macOS one mostly: the job waits a
+# quarter of an hour, is cancelled without having started, and the build fails. This
+# starts such jobs again, from Linux, where machines are not short.
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    name: Run again the jobs that got no machine
+    # Eight tries take about two hours.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 8
+    runs-on: ubuntu-24.04
+    steps:
+      # A job that got no machine carries a note from GitHub saying so. A build that
+      # failed in any other way too is left for a person to look at.
+      - name: Run them again
+        run: |
+          failed=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+          [ -n "$failed" ] || { echo "No job of this build failed."; exit 0; }
+          for job in $failed; do
+            notes=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
+            if [[ $notes != *"was not acquired by Runner"* ]]; then
+              echo "Job $job failed for another reason than getting no machine. Nothing is run again."
+              exit 0
+            fi
+          done
+          gh run rerun "$RUN" --failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
