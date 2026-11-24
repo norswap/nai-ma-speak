@@ -15,7 +15,7 @@ permissions:
 jobs:
   retry:
     name: Run again the jobs that got no machine
-    # Eight tries take about two hours.
+    # Eight tries take about two hours. The Mac job in build.yml lists the odd ones.
     if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 8
     runs-on: ubuntu-24.04
     steps:
