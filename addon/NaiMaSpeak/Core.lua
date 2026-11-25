@@ -168,6 +168,7 @@ local commands = {
         ns.Print("issecretvalue: " .. tostring(issecretvalue ~= nil))
         ns.Print("Chat filter API: " .. tostring(ns.filterSource))
         ns.Print("Chat window positions: " .. tostring(ns.layoutSource))
+        ns.Print("Panels over a chat window: " .. tostring(ns.coverSource))
         ns.Print("Options panel: " .. tostring(ns.optionsSource))
         ns.Print("Lines sent: " .. ((ns.db.sourceWindow or "") == "" and "all chat" or ("what the " .. ns.db.sourceWindow .. " window shows")))
         ns.Print("Chat window copying: " .. tostring(ns.mirrorSource))

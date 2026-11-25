@@ -320,6 +320,41 @@ Check("the line goes out as it is, and is repeated with the name once the game h
 numbered, ns.db.repeatLines, frames = false, 0, {}
 Frames()
 
+-- The game's panels over a chat window --------------------------------------------------
+
+-- A frame by its left, bottom, width and height, at a scale.
+local function Box(left, bottom, width, height, scale, hidden)
+    return {
+        IsVisible = function() return not hidden end,
+        GetRect = function() return left, bottom, width, height end,
+        GetEffectiveScale = function() return scale or 1 end,
+    }
+end
+local chat = Box(30, 30, 400, 150)
+local panels = {}
+Check("no panel is open, on a client that keeps none", ns.Covered(chat), false)
+function GetUIPanel(place) return panels[place] end
+Check("no panel is open", ns.Covered(chat), false)
+panels.left = Box(20, 200, 350, 420)
+Check("a panel above the chat window", ns.Covered(chat), false)
+panels.left = Box(20, 170, 350, 420)
+Check("a panel reaching into it", ns.Covered(chat), true)
+panels.left = Box(40, 340, 700, 840, 0.5)
+Check("a panel at another scale is measured in the same units", ns.Covered(chat), true)
+panels.left = Box(40, 400, 700, 840, 0.5)
+Check("and so is one that stays clear", ns.Covered(chat), false)
+panels.left = Box(20, 170, 350, 420, 1, true)
+Check("a closed panel", ns.Covered(chat), false)
+panels.left, panels.fullscreen = nil, Box(500, 300, 600, 400)
+Check("a panel that takes the whole screen, itself elsewhere", ns.Covered(chat), true)
+panels.fullscreen, WorldMapFrame = nil, Box(500, 300, 600, 400)
+Check("a map the game does not keep as a panel, elsewhere", ns.Covered(chat), false)
+WorldMapFrame.BlackoutFrame = Box(0, 0, 1366, 768)
+Check("the same with the rest of the screen darkened", ns.Covered(chat), true)
+WorldMapFrame = nil
+Check("a chat window that is not shown is not asked about", ns.Covered(Box(30, 30, 400, 150, 1, true)), false)
+GetUIPanel = nil
+
 -- The strip's queue ----------------------------------------------------------------------
 
 ns.SendToStrip("0\t\tfirst")

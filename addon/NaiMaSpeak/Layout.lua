@@ -1,7 +1,8 @@
 local _, ns = ...
 
 -- Tells the companion where the chat windows are, so its overlay can sit on
--- one of them and hide while that window's tab is not selected.
+-- one of them and hide while that window's tab is not selected, or while the
+-- map or another of the game's panels lies over it.
 --
 -- One strip line: "L", a tab, then one record per chat window. Records are
 -- separated by byte 30 and their fields by byte 31:
@@ -23,6 +24,43 @@ function ns.LayoutRecord(name, shown, left, top, width, height, fontSize)
     return table.concat({ name, shown and 1 or 0, left, top, width, height, fontSize }, FIELD)
 end
 
+-- The game draws its own panels over the chat windows: the map, the character sheet,
+-- the spellbook. The overlay is drawn over the whole game, so it would cover them, and
+-- a chat window under one is told as not shown. The game keeps its open panels in
+-- these places. The map is asked about by name too, should a client open it some other
+-- way, and so is the dark frame it spreads over the rest of the screen while it is large.
+local PANEL_PLACES = { "left", "center", "right", "doublewide", "fullscreen" }
+
+local function Visible(frame)
+    return frame ~= nil and frame.IsVisible ~= nil and frame:IsVisible() == true
+end
+
+-- A visible frame's edges, in units that frames of different scales share.
+local function Edges(frame)
+    if not Visible(frame) then return end
+    local left, bottom, width, height = frame:GetRect()
+    if not left then return end
+    local scale = frame:GetEffectiveScale()
+    return left * scale, bottom * scale, (left + width) * scale, (bottom + height) * scale
+end
+
+function ns.Covered(area)
+    local left, bottom, right, top = Edges(area)
+    if not left then return false end
+    local function Over(frame)
+        local l, b, r, t = Edges(frame)
+        return l ~= nil and l < right and r > left and b < top and t > bottom
+    end
+    if GetUIPanel then
+        -- A panel that takes the whole screen may itself be smaller, with the rest darkened.
+        if Visible(GetUIPanel("fullscreen")) then return true end
+        for _, place in ipairs(PANEL_PLACES) do
+            if Over(GetUIPanel(place)) then return true end
+        end
+    end
+    return Over(WorldMapFrame) or Over(WorldMapFrame and WorldMapFrame.BlackoutFrame)
+end
+
 local function Describe()
     local _, screenHeight = GetPhysicalScreenSize()
     local stripLeft, stripTop = ns.StripOrigin()
@@ -37,8 +75,10 @@ local function Describe()
             if left and top then
                 -- At effective scale 1 the screen is 768 units tall.
                 local pixels = area:GetEffectiveScale() * screenHeight / 768
+                -- A panel that cannot be asked about is taken as not in the way.
+                local asked, covered = pcall(ns.Covered, area)
                 records[#records + 1] = ns.LayoutRecord(
-                    name, frame:IsVisible(),
+                    name, frame:IsVisible() and not (asked and covered),
                     Round(left * pixels, 1) - stripLeft, Round(screenHeight - top * pixels, 1) - stripTop,
                     Round(area:GetWidth() * pixels, 1), Round(area:GetHeight() * pixels, 1),
                     Round((fontSize or 14) * frame:GetEffectiveScale() * screenHeight / 768, 0.1))
@@ -92,6 +132,7 @@ function ns.InitLayout()
         return
     end
     ns.layoutSource = "FCF_GetChatWindowInfo"
+    ns.coverSource = GetUIPanel and "GetUIPanel" or (WorldMapFrame and "the map only" or "none")
     local ok, problem = pcall(WatchWheel)
     if not ok then ns.wheelSource = "failed: " .. tostring(problem) end
     local last, sentAt = nil, 0

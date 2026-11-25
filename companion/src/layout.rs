@@ -9,7 +9,8 @@ use crate::focus::Rect;
 pub struct ChatWindow {
     /// The name on the window's tab.
     pub name: String,
-    /// False while another tab of the same dock is selected, or the interface is hidden.
+    /// False while another tab of the same dock is selected, the interface is hidden, or
+    /// the map or another of the game's panels lies over the window.
     pub shown: bool,
     pub rect: Rect,
     pub font_size: f32,
