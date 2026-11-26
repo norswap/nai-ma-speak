@@ -202,6 +202,8 @@ pub struct Config {
     pub anchor_tab: String,
     /// Hide the locked overlay while another window is in front of WoW.
     pub hide_when_unfocused: bool,
+    /// Hide an overlay on a chat tab while the map or another game panel lies over that tab.
+    pub hide_under_panels: bool,
     /// Put a newer release in place without asking, when the companion starts and every half hour.
     pub auto_update: bool,
     /// The release to stay on, such as "0.4.0"; empty for the newest.
@@ -239,6 +241,7 @@ impl Default for Config {
             chat_per_character: true,
             anchor_tab: String::new(),
             hide_when_unfocused: true,
+            hide_under_panels: true,
             auto_update: true,
             version: String::new(),
             addons_folder: String::new(),

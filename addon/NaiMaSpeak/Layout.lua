@@ -6,7 +6,7 @@ local _, ns = ...
 --
 -- One strip line: "L", a tab, then one record per chat window. Records are
 -- separated by byte 30 and their fields by byte 31:
---   name, shown (1 or 0), left, top, width, height, font size
+--   name, shown (1 or 0), left, top, width, height, font size, under a panel (1 or 0)
 -- Lengths are physical screen pixels and positions are measured from the
 -- strip's top-left corner, the one place of the game the companion can see.
 
@@ -19,14 +19,14 @@ local function Round(value, step)
 end
 
 -- Pure Lua, so it can be tested outside WoW.
-function ns.LayoutRecord(name, shown, left, top, width, height, fontSize)
+function ns.LayoutRecord(name, shown, left, top, width, height, fontSize, covered)
     name = name:gsub("[%z\1-\31]", "")
-    return table.concat({ name, shown and 1 or 0, left, top, width, height, fontSize }, FIELD)
+    return table.concat({ name, shown and 1 or 0, left, top, width, height, fontSize, covered and 1 or 0 }, FIELD)
 end
 
 -- The game draws its own panels over the chat windows: the map, the character sheet,
 -- the spellbook. The overlay is drawn over the whole game, so it would cover them, and
--- a chat window under one is told as not shown. The game keeps its open panels in
+-- the companion is told of a chat window under one. The game keeps its open panels in
 -- these places. The map is asked about by name too, should a client open it some other
 -- way, and so is the dark frame it spreads over the rest of the screen while it is large.
 local PANEL_PLACES = { "left", "center", "right", "doublewide", "fullscreen" }
@@ -78,10 +78,11 @@ local function Describe()
                 -- A panel that cannot be asked about is taken as not in the way.
                 local asked, covered = pcall(ns.Covered, area)
                 records[#records + 1] = ns.LayoutRecord(
-                    name, frame:IsVisible() and not (asked and covered),
+                    name, frame:IsVisible(),
                     Round(left * pixels, 1) - stripLeft, Round(screenHeight - top * pixels, 1) - stripTop,
                     Round(area:GetWidth() * pixels, 1), Round(area:GetHeight() * pixels, 1),
-                    Round((fontSize or 14) * frame:GetEffectiveScale() * screenHeight / 768, 0.1))
+                    Round((fontSize or 14) * frame:GetEffectiveScale() * screenHeight / 768, 0.1),
+                    asked and covered)
             end
         end
     end

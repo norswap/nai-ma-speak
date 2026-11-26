@@ -1484,6 +1484,11 @@ impl CompanionApp {
         ui.checkbox(&mut self.draft.translate_names, "Translate player names")
             .on_hover_text("After a Chinese name, show what it means, or how it sounds if it means nothing. The free services translate it word for word, less well than a chat model.");
         ui.checkbox(&mut self.draft.hide_when_unfocused, HIDE_LABEL);
+        // Only of a chat tab does the addon say what lies over it.
+        if !self.draft.anchor_tab.trim().is_empty() {
+            ui.checkbox(&mut self.draft.hide_under_panels, "Hide under the map and other game panels")
+                .on_hover_text("The game draws its map, store and other panels over the chat. Without this the overlay stays on top of them.");
+        }
         ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(120.0);
         // Without the system's scroll events, the wheel only reaches an overlay on a chat
         // tab, through the addon.
@@ -1973,8 +1978,13 @@ impl CompanionApp {
     /// Why the overlay is not showing on the chosen tab, if it is not.
     fn anchor_status(&self) -> Option<String> {
         match layout::anchor(&self.chat_windows, &self.draft.anchor_tab) {
-            Some(window) if window.shown => None,
-            Some(window) => Some(format!("Hidden until the \"{}\" tab is selected in the game.", window.name)),
+            Some(window) if !window.shown => {
+                Some(format!("Hidden until the \"{}\" tab is selected in the game.", window.name))
+            }
+            Some(window) if window.under_panel && self.draft.hide_under_panels => {
+                Some(format!("Hidden while a game panel lies over the \"{}\" tab.", window.name))
+            }
+            Some(_) => None,
             None if self.chat_windows.is_empty() => Some("Waiting for the addon to report the chat tabs.".into()),
             None => Some("The game has no such tab now, so the overlay is placed by hand.".into()),
         }
@@ -2003,7 +2013,9 @@ impl CompanionApp {
         // the companion starts, an overlay meant for a chat tab has no place yet; it is
         // not shown where it was last put by hand meanwhile.
         let waiting = !self.draft.anchor_tab.trim().is_empty() && self.chat_windows.is_empty();
-        let hidden = covered || waiting || anchor.as_ref().is_some_and(|window| !window.shown);
+        let under_panel = self.draft.hide_under_panels;
+        let hidden =
+            covered || waiting || anchor.as_ref().is_some_and(|window| !window.shown || (window.under_panel && under_panel));
         self.overlay_area = area.filter(|_| locked && !hidden);
         let builder = ViewportBuilder::default()
             .with_title("Nai Ma Speak overlay")

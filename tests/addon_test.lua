@@ -354,6 +354,9 @@ Check("the same with the rest of the screen darkened", ns.Covered(chat), true)
 WorldMapFrame = nil
 Check("a chat window that is not shown is not asked about", ns.Covered(Box(30, 30, 400, 150, 1, true)), false)
 GetUIPanel = nil
+Check("a layout record ends with whether a panel lies over the window",
+    { ns.LayoutRecord("Pick\31", true, 1, 2, 3, 4, 14, true), ns.LayoutRecord("Pick", false, 1, 2, 3, 4, 14, false) },
+    { "Pick\0311\0311\0312\0313\0314\03114\0311", "Pick\0310\0311\0312\0313\0314\03114\0310" })
 
 -- The strip's queue ----------------------------------------------------------------------
 

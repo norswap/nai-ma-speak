@@ -10,7 +10,8 @@
 //!   handled ahead of the others: [T] to translate it again, [?] to explain it word by
 //!   word, [?N] to explain the speaker's name (prefix and body are then empty).
 //! - `L`, then one record per chat window separated by byte 30, each
-//!   "name, shown, left, top, width, height, font size" separated by byte 31.
+//!   "name, shown, left, top, width, height, font size, under a panel" separated by
+//!   byte 31. An addon before 0.4.1 leaves the last out.
 //! - `S`, then a chat window's name and the mouse wheel steps it has had since login,
 //!   up counted positive.
 //! - `C`, then `reply` or `settings`: a click on one of the addon's buttons.
@@ -116,7 +117,8 @@ fn window(record: &str) -> Option<ChatWindow> {
     let shown = fields.next()? == "1";
     let mut number = || fields.next()?.parse::<f32>().ok().filter(|n| n.is_finite());
     let rect = [number()?, number()?, number()?, number()?];
-    Some(ChatWindow { name, shown, rect, font_size: number()? })
+    let font_size = number()?;
+    Some(ChatWindow { name, shown, rect, font_size, under_panel: fields.next() == Some("1") })
 }
 
 #[cfg(test)]
@@ -124,7 +126,7 @@ pub mod tests {
     use super::*;
 
     pub const LAYOUT: &str =
-        "L\tGeneral\u{1f}1\u{1f}33\u{1f}760\u{1f}440\u{1f}180\u{1f}14\u{1e}翻譯\u{1f}0\u{1f}33\u{1f}760\u{1f}440\u{1f}180\u{1f}16.5\u{1e}bad\u{1f}1\u{1f}x";
+        "L\tGeneral\u{1f}1\u{1f}33\u{1f}760\u{1f}440\u{1f}180\u{1f}14\u{1e}翻譯\u{1f}0\u{1f}33\u{1f}760\u{1f}440\u{1f}180\u{1f}16.5\u{1f}1\u{1e}bad\u{1f}1\u{1f}x";
 
     /// The windows of `LAYOUT`.
     pub fn windows() -> Vec<ChatWindow> {
@@ -166,10 +168,17 @@ pub mod tests {
     fn reads_the_windows_of_a_layout_line() {
         let windows = windows();
         assert_eq!(windows.len(), 2, "the broken record is left out");
-        let general =
-            ChatWindow { name: "General".into(), shown: true, rect: [33.0, 760.0, 440.0, 180.0], font_size: 14.0 };
+        // As an addon before 0.4.1 writes it, without the last field.
+        let general = ChatWindow {
+            name: "General".into(),
+            shown: true,
+            rect: [33.0, 760.0, 440.0, 180.0],
+            font_size: 14.0,
+            under_panel: false,
+        };
         assert_eq!(windows[0], general);
         assert_eq!((windows[1].name.as_str(), windows[1].shown, windows[1].font_size), ("翻譯", false, 16.5));
+        assert!(windows[1].under_panel);
         assert_eq!(parse("L\t"), Some(Message::Windows(Vec::new())));
     }
 
