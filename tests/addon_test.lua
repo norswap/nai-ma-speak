@@ -354,6 +354,16 @@ Check("the same with the rest of the screen darkened", ns.Covered(chat), true)
 WorldMapFrame = nil
 Check("a chat window that is not shown is not asked about", ns.Covered(Box(30, 30, 400, 150, 1, true)), false)
 GetUIPanel = nil
+-- The store cannot be measured, only asked whether it is open: the old one and the new.
+local store = false
+function StoreFrame_IsShown() return store == "old" end
+CatalogShopInboundInterface = { IsShown = function() return store == "new" end }
+Check("the store is closed", ns.Covered(chat), false)
+store = "old"
+Check("the store is open", ns.Covered(chat), true)
+store = "new"
+Check("the newer store is open", ns.Covered(chat), true)
+StoreFrame_IsShown, CatalogShopInboundInterface = nil, nil
 Check("a layout record ends with whether a panel lies over the window",
     { ns.LayoutRecord("Pick\31", true, 1, 2, 3, 4, 14, true), ns.LayoutRecord("Pick", false, 1, 2, 3, 4, 14, false) },
     { "Pick\0311\0311\0312\0313\0314\03114\0311", "Pick\0310\0311\0312\0313\0314\03114\0310" })

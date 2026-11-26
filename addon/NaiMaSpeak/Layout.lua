@@ -31,6 +31,14 @@ end
 -- way, and so is the dark frame it spreads over the rest of the screen while it is large.
 local PANEL_PLACES = { "left", "center", "right", "doublewide", "fullscreen" }
 
+-- The store is no panel, and an addon may not measure its window, only ask whether it
+-- is open. The game has two stores and a function for each.
+local function StoreOpen()
+    return (StoreFrame_IsShown ~= nil and StoreFrame_IsShown() == true)
+        or (CatalogShopInboundInterface ~= nil and CatalogShopInboundInterface.IsShown ~= nil
+            and CatalogShopInboundInterface.IsShown() == true)
+end
+
 local function Visible(frame)
     return frame ~= nil and frame.IsVisible ~= nil and frame:IsVisible() == true
 end
@@ -51,6 +59,8 @@ function ns.Covered(area)
         local l, b, r, t = Edges(frame)
         return l ~= nil and l < right and r > left and b < top and t > bottom
     end
+    -- The store's window is large; open, it is taken to lie over every chat window.
+    if StoreOpen() then return true end
     if GetUIPanel then
         -- A panel that takes the whole screen may itself be smaller, with the rest darkened.
         if Visible(GetUIPanel("fullscreen")) then return true end
@@ -133,7 +143,8 @@ function ns.InitLayout()
         return
     end
     ns.layoutSource = "FCF_GetChatWindowInfo"
-    ns.coverSource = GetUIPanel and "GetUIPanel" or (WorldMapFrame and "the map only" or "none")
+    ns.coverSource = (GetUIPanel and "GetUIPanel" or (WorldMapFrame and "the map only" or "none"))
+        .. ", store: " .. ((StoreFrame_IsShown or CatalogShopInboundInterface) and "asked" or "cannot be asked")
     local ok, problem = pcall(WatchWheel)
     if not ok then ns.wheelSource = "failed: " .. tostring(problem) end
     local last, sentAt = nil, 0
