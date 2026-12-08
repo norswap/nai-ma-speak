@@ -12,6 +12,7 @@ mod focus;
 mod fonts;
 mod layout;
 mod markup;
+mod mouse;
 mod names;
 mod permission;
 mod protocol;
@@ -22,7 +23,6 @@ mod text;
 mod theme;
 mod translate;
 mod update;
-mod wheel;
 mod worker;
 
 use eframe::egui;
@@ -140,11 +140,10 @@ fn main() -> eframe::Result {
             focus::spawn(ui.clone());
             clipboard::spawn(clip_rx, ui.clone());
 
-            let own_wheel = wheel::watch(ui.clone());
-            if cfg!(target_os = "macos") {
-                diag::log(format!("wheel: {}", if own_wheel { "hearing the system's scroll events" } else { "left to the addon" }));
-            }
-            Ok(Box::new(app::CompanionApp::new(config, ui_rx, interactive_tx, ui, own_wheel)))
+            let places = mouse::Shared::default();
+            let own_wheel = mouse::watch(ui.clone(), places.clone());
+            diag::log(format!("mouse: {}", if own_wheel { "hearing the system's events" } else { "the wheel left to the addon" }));
+            Ok(Box::new(app::CompanionApp::new(config, ui_rx, interactive_tx, ui, own_wheel, places)))
         }),
     )
 }

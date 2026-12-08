@@ -1,7 +1,7 @@
 use crate::backends::claude::key_problem;
 use crate::config::{self, Backend, Config, Reading, Region, CLAUDE_MODELS, CUSTOM_LABEL, ENDPOINT_PRESETS};
 use crate::translate::WOW_CHAT_BYTES;
-use crate::focus::{Rect, WowView};
+use crate::focus::WowView;
 use crate::layout::{self, ChatWindow};
 use crate::protocol::Command;
 use crate::backlog;
@@ -9,6 +9,7 @@ use crate::markup::{self, ChatLine, Span};
 use crate::theme;
 use crate::update::{self, Addon, Advice, Version};
 use crate::worker::{Awaiting, Job, UiEvent, UiSender};
+use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, RichText, TextFormat, ViewportBuilder, ViewportCommand, ViewportId};
 use std::collections::{HashMap, VecDeque};
@@ -29,6 +30,62 @@ const FONT_TEXTURE_REFRESH: Duration = Duration::from_secs(5);
 const MOST_WHEEL_STEPS: i64 = 100;
 /// How far the overlay text's shadow is offset, in points.
 const SHADOW: f32 = 1.0;
+/// How wide the overlay's scroll bar is drawn, how wide a stretch of the overlay's right
+/// edge it can be grabbed in, and the least its handle is long, in points.
+const BAR_WIDTH: f32 = 5.0;
+const BAR_REACH: f32 = 16.0;
+const BAR_LEAST: f32 = 24.0;
+
+/// The overlay's scroll bar: shown while the overlay is scrolled back through earlier
+/// lines, to drag down to the latest. The overlay does not take the mouse, so the drag
+/// is heard from the system (see `mouse`) and worked out here.
+#[derive(Clone, Copy)]
+struct Bar {
+    /// Where the bar's track starts down the screen and how long it is, in points.
+    top: f32,
+    length: f32,
+    /// How high the lines are all together, and how much of that the overlay shows.
+    content: f32,
+    view: f32,
+    /// How far down the lines the overlay shows from.
+    offset: f32,
+    /// The height of a row of text, which the overlay scrolls by.
+    row: f32,
+}
+
+impl Bar {
+    fn handle(&self) -> f32 {
+        (self.view / self.content * self.length).max(BAR_LEAST).min(self.length)
+    }
+
+    /// The furthest the lines scroll.
+    fn most(&self) -> f32 {
+        self.content - self.view
+    }
+
+    /// Where the handle starts down the screen.
+    fn handle_top(&self) -> f32 {
+        self.top + self.offset / self.most() * (self.length - self.handle())
+    }
+
+    /// How far below its top the handle is held by a press at `y`: where the press lands
+    /// on it, or its middle, which a press beside the handle brings under the pointer.
+    fn grab(&self, y: f32) -> f32 {
+        let within = y - self.handle_top();
+        if (0.0..=self.handle()).contains(&within) { within } else { self.handle() / 2.0 }
+    }
+
+    /// Where the lines scroll to with the handle's top at `y`: a whole number of rows
+    /// from the end, and past the end with the handle at the bottom, which is what makes
+    /// the overlay follow new lines again.
+    fn offset_at(&self, y: f32) -> f32 {
+        let travel = self.length - self.handle();
+        let part = if travel > 0.0 { ((y - self.top) / travel).clamp(0.0, 1.0) } else { 1.0 };
+        let rows_back = ((1.0 - part) * self.most() / self.row).round();
+        if rows_back == 0.0 { self.most() + self.row } else { (self.most() - rows_back * self.row).max(0.0) }
+    }
+}
+
 /// How much of its brightness a Chinese line keeps while it waits for its translation.
 const PENDING_DIM: f32 = 0.6;
 
@@ -172,11 +229,20 @@ pub struct CompanionApp {
     /// over the overlay's tab that the overlay has not scrolled by yet.
     wheel_counts: HashMap<String, i64>,
     wheel_steps: f32,
-    /// The companion hears the system's scroll events itself (see `wheel`), so the
+    /// The companion hears the system's scroll events itself (see `mouse`), so the
     /// addon's counts are not used.
     own_wheel: bool,
-    /// Where the overlay is on screen while it is shown and lets the pointer through.
-    overlay_area: Option<Rect>,
+    /// The overlay's scroll bar as last laid out, if the lines do not all fit; how far
+    /// below its top the handle is held; and how far a drag has yet to scroll the
+    /// overlay, in points up.
+    bar: Option<Bar>,
+    bar_grab: f32,
+    bar_scroll: Option<f32>,
+    /// Where the overlay is on screen while it is shown and lets the pointer through,
+    /// and where its scroll bar can be grabbed, for `mouse`; and whether the pointer is
+    /// over the overlay, which `mouse` tells.
+    places: crate::mouse::Shared,
+    hovered: bool,
     tab: Tab,
     /// Where the last reply stands; shown as a pill on the overlay.
     reply_state: ReplyState,
@@ -473,6 +539,7 @@ impl CompanionApp {
         interactive: Sender<Job>,
         ui: UiSender,
         own_wheel: bool,
+        places: crate::mouse::Shared,
     ) -> Self {
         let mut draft = config.lock().unwrap().clone();
         // Before the settings are remembered for Undo, which this is no change for.
@@ -516,7 +583,11 @@ impl CompanionApp {
             wheel_counts: HashMap::new(),
             wheel_steps: 0.0,
             own_wheel,
-            overlay_area: None,
+            bar: None,
+            bar_grab: 0.0,
+            bar_scroll: None,
+            places,
+            hovered: false,
             tab: Tab::Backend,
             reply_state: ReplyState::Idle,
             reply_box: false,
@@ -771,10 +842,14 @@ impl CompanionApp {
                     self.chat_windows = windows;
                     self.updates.heard.get_or_insert_with(Instant::now);
                 }
-                UiEvent::Scrolled { at: (x, y), steps } => {
-                    let over = |[left, top, width, height]: Rect| x >= left && x < left + width && y >= top && y < top + height;
-                    if self.overlay_area.is_some_and(over) {
-                        self.wheel_steps += steps;
+                UiEvent::Scrolled(steps) => self.wheel_steps += steps,
+                UiEvent::Hovered(hovered) => self.hovered = hovered,
+                UiEvent::BarDragged { y, grabbed } => {
+                    if let Some(bar) = self.bar {
+                        if grabbed {
+                            self.bar_grab = bar.grab(y);
+                        }
+                        self.bar_scroll = Some(bar.offset - bar.offset_at(y - self.bar_grab));
                     }
                 }
                 UiEvent::Wheel { name, count } => {
@@ -2040,7 +2115,7 @@ impl CompanionApp {
         if hidden != self.overlay_hidden {
             crate::diag::log(format!("overlay: {}", why_hidden.map_or("shown".into(), |why| format!("hidden, {why}"))));
         }
-        self.overlay_area = area.filter(|_| locked && !hidden);
+        let on_screen = area.filter(|_| locked && !hidden);
         let builder = ViewportBuilder::default()
             .with_title("Nai Ma Speak overlay")
             .with_decorations(false)
@@ -2074,6 +2149,9 @@ impl CompanionApp {
         let anchored = anchor.is_some();
         let mut rect = self.overlay_rect;
         let wheel_steps = std::mem::take(&mut self.wheel_steps);
+        let bar_scroll = self.bar_scroll.take();
+        let hovered = self.hovered;
+        let (mut bar, mut bar_zone, mut scale) = (None, None, 1.0);
         let pill = self.reply_pill(ctx);
         let lines: Vec<&OverlayLine> = self.lines_of(&self.character).collect();
         let names = self.draft.translate_names.then_some(&self.names);
@@ -2083,6 +2161,7 @@ impl CompanionApp {
             if hidden {
                 return;
             }
+            scale = ctx.pixels_per_point();
             // Skip the parked position, which can linger for a frame after showing.
             if !anchored {
                 rect = ctx.input(|i| i.viewport().outer_rect).filter(|r| r.min.x > OFF_SCREEN / 2.0).or(rect);
@@ -2105,40 +2184,71 @@ impl CompanionApp {
                     ui.label(RichText::new("Drag to move. Lock it from the companion window.").color(Color32::WHITE));
                 }
                 let room = ui.available_height();
-                egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+                let font = egui::FontId::new(draft.font_size, egui::FontFamily::Name(crate::fonts::OVERLAY_FAMILY.into()));
+                let small = egui::FontId::new(draft.font_size * 0.85, font.family.clone());
+                let width = ui.available_width() - SHADOW;
+                // Every row as high as the main font's, so a wheel step is a whole number of rows.
+                let row = ui.fonts_mut(|fonts| fonts.row_height(&font)).ceil();
+                // What is drawn of each line.
+                let mut laid = Vec::new();
+                let mut height = 0.0;
+                for line in &lines {
+                    let mut galleys = vec![ui.painter().layout_job(line.job(&font, row, width, names))];
+                    let original = markup::plain(&line.line.body);
+                    // Not under a line that had no body of its own, such as a name explained.
+                    if draft.show_original && matches!(line.translation, Translation::Done(_)) && !original.trim().is_empty() {
+                        let format = row_format(small.clone(), row, Color32::from_gray(170));
+                        let mut job = LayoutJob::single_section(original, format);
+                        job.wrap.max_width = width;
+                        galleys.push(ui.painter().layout_job(job));
+                    }
+                    height += galleys.iter().map(|galley| galley.size().y).sum::<f32>();
+                    laid.push(galleys);
+                }
+                // The overlay draws a scroll bar of its own, which it can tell the place of.
+                let bars = if locked { ScrollBarVisibility::AlwaysHidden } else { ScrollBarVisibility::VisibleWhenNeeded };
+                let area = egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).scroll_bar_visibility(bars);
+                let scrolled = area.show(ui, |ui| {
                     // Chat lines sit tight together and fill the window from the bottom up.
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let font = egui::FontId::new(draft.font_size, egui::FontFamily::Name(crate::fonts::OVERLAY_FAMILY.into()));
-                    let small = egui::FontId::new(draft.font_size * 0.85, font.family.clone());
-                    let width = ui.available_width() - SHADOW;
-                    // Every row as high as the main font's, so a wheel step is a whole number of rows.
-                    let row = ui.fonts_mut(|fonts| fonts.row_height(&font)).ceil();
                     if wheel_steps != 0.0 {
                         // Wheel up moves the lines down, bringing earlier ones into view.
                         ui.scroll_with_delta(egui::vec2(0.0, wheel_steps * draft.wheel_lines as f32 * row));
                     }
-                    let mut galleys = Vec::new();
-                    for line in &lines {
-                        galleys.push(ui.painter().layout_job(line.job(&font, row, width, names)));
-                        let original = markup::plain(&line.line.body);
-                        // Not under a line that had no body of its own, such as a name explained.
-                        if draft.show_original && matches!(line.translation, Translation::Done(_)) && !original.trim().is_empty() {
-                            let format = row_format(small.clone(), row, Color32::from_gray(170));
-                            let mut job = LayoutJob::single_section(original, format);
-                            job.wrap.max_width = width;
-                            galleys.push(ui.painter().layout_job(job));
-                        }
+                    if let Some(up) = bar_scroll {
+                        ui.scroll_with_delta(egui::vec2(0.0, up));
                     }
-                    let height: f32 = galleys.iter().map(|galley| galley.size().y).sum();
                     ui.add_space((room - height - SHADOW).max(0.0));
-                    for galley in galleys {
+                    for galley in laid.iter().flatten() {
                         let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                         // The game draws chat with a dark shadow one step down and right.
                         let shadow = rect.min + egui::vec2(SHADOW, SHADOW);
                         ui.painter().galley_with_override_text_color(shadow, galley.clone(), Color32::BLACK);
-                        ui.painter().galley(rect.min, galley, Color32::WHITE);
+                        ui.painter().galley(rect.min, galley.clone(), Color32::WHITE);
                     }
                 });
+                let (view, content, offset) = (scrolled.inner_rect.height(), scrolled.content_size.y, scrolled.state.offset.y);
+                if let (Some([left, top, width, _]), true) = (on_screen, content - view > 0.5) {
+                    let laid = Bar {
+                        top: top + scrolled.inner_rect.top(),
+                        length: view,
+                        content,
+                        view,
+                        offset,
+                        row,
+                    };
+                    bar = Some(laid);
+                    // Shown while earlier lines are in view, and under the pointer.
+                    if hovered || laid.most() - laid.offset > 0.5 {
+                        // In the margin right of the text, over nothing.
+                        let corner = egui::pos2(scrolled.inner_rect.right() + 1.5, laid.handle_top() - top);
+                        let handle = egui::Rect::from_min_size(corner, egui::vec2(BAR_WIDTH, laid.handle()));
+                        let edge = egui::Stroke::new(1.0, Color32::from_black_alpha(160));
+                        let painter = ui.painter().with_clip_rect(egui::Rect::EVERYTHING);
+                        painter.rect(handle, 2, Color32::from_white_alpha(170), edge, egui::StrokeKind::Outside);
+                        bar_zone = Some([left + width - BAR_REACH, laid.top, BAR_REACH, laid.length]);
+                    }
+                }
                 if let Some((text, color, busy)) = &pill {
                     // In the top right corner, over the oldest lines.
                     let galley = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(12.0), *color);
@@ -2162,6 +2272,8 @@ impl CompanionApp {
             });
         });
         self.overlay_rect = rect;
+        self.bar = bar;
+        *self.places.lock().unwrap() = crate::mouse::Places { overlay: on_screen, bar: bar_zone, scale };
     }
 }
 
@@ -2217,6 +2329,21 @@ mod tests {
         assert_eq!(place(lines.into_iter(), Some(11)), 2, "after a line the player asked for at that time");
         assert_eq!(place(lines.into_iter(), Some(5)), 0);
         assert_eq!(place(lines.into_iter(), None), 5, "a line the player asked for goes last");
+    }
+
+    #[test]
+    fn the_scroll_bar_follows_the_pointer_by_whole_rows() {
+        // 100 rows of 20 points, 10 of them in view, 500 points down the screen.
+        let bar = Bar { top: 500.0, length: 200.0, content: 2000.0, view: 200.0, offset: 900.0, row: 20.0 };
+        assert_eq!((bar.handle(), bar.most(), bar.handle_top()), (BAR_LEAST, 1800.0, 588.0));
+        // A press on the handle holds it there; one beside it takes it by its middle.
+        assert_eq!((bar.grab(590.0), bar.grab(520.0), bar.grab(690.0)), (2.0, 12.0, 12.0));
+        // Half way down the track is half way through the lines.
+        assert_eq!(bar.offset_at(588.0), 900.0);
+        assert_eq!(bar.offset_at(588.4), 900.0, "less of the track than stands for a row");
+        assert_eq!((bar.offset_at(400.0), bar.offset_at(500.0)), (0.0, 0.0));
+        // At the bottom and below it, past the end.
+        assert_eq!((bar.offset_at(676.0), bar.offset_at(900.0)), (1820.0, 1820.0));
     }
 
     /// The overlay scrolls by calling `scroll_with_delta` inside its scroll area; this

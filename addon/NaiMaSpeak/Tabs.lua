@@ -17,10 +17,30 @@ local function Kept()
     return kept ~= "" and ns.ChatWindowNamed(kept) or nil
 end
 
+-- The overlay's scroll bar lies over this tab's right edge. Clicks pass through the
+-- overlay to the game, and the companion follows the ones on its bar. This strip of the
+-- tab takes them in the game, so that dragging the bar does not turn the camera or
+-- click what stands behind. It lies under the tab's own buttons, such as the corner
+-- the chat window is resized by.
+local UNDER_BAR = 24 -- how wide, in the chat window's units: no less than the bar's reach
+local underBar
+
 local function Keep(name)
     kept = type(name) == "string" and name or ""
     local window = Kept()
-    if window then window:Clear() end
+    if underBar then underBar:Hide() end
+    if not window then return end
+    window:Clear()
+    local area = window.Background or window
+    underBar = underBar or CreateFrame("Frame")
+    underBar:SetParent(window)
+    underBar:SetFrameLevel(window:GetFrameLevel())
+    underBar:ClearAllPoints()
+    underBar:SetPoint("TOPRIGHT", area)
+    underBar:SetPoint("BOTTOMRIGHT", area)
+    underBar:SetWidth(UNDER_BAR)
+    underBar:EnableMouse(true)
+    underBar:Show()
 end
 
 -- Takes up the tab chosen in the options, once the choice has stood for a moment: the

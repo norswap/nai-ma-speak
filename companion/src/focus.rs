@@ -73,6 +73,11 @@ pub fn app_is_active() -> Option<bool> {
     None
 }
 
+/// Whether the point lies in the rectangle.
+pub fn holds([left, top, width, height]: Rect, (x, y): (f32, f32)) -> bool {
+    x >= left && x < left + width && y >= top && y < top + height
+}
+
 fn overlap(a: Rect, b: Rect) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }

@@ -51,9 +51,14 @@ pub enum UiEvent {
     Command(crate::protocol::Command),
     /// Mouse wheel steps a chat window has had since login, up counted positive.
     Wheel { name: String, count: i64 },
-    /// The wheel or a trackpad scrolled with the pointer at this place on screen, in
-    /// points; up counted positive, a wheel's notch as one step. See `wheel`.
-    Scrolled { at: (f32, f32), steps: f32 },
+    /// The wheel or a trackpad scrolled with the pointer over the overlay; up counted
+    /// positive, a wheel's notch as one step. See `mouse`.
+    Scrolled(f32),
+    /// The pointer came over the overlay, or left it. See `mouse`.
+    Hovered(bool),
+    /// The overlay's scroll bar is dragged, the pointer this far down the screen in
+    /// points; `grabbed` with the press that starts it. See `mouse`.
+    BarDragged { y: f32, grabbed: bool },
     /// The version of the addon the game holds.
     AddonVersion(crate::protocol::AddonVersion),
     /// The character played, as the addon names it; empty if it does not say.
