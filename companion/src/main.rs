@@ -85,6 +85,20 @@ fn game_shot(path: &std::path::Path) -> Result<(), String> {
     picture.save(path).map_err(|e| e.to_string())
 }
 
+/// Opens the companion as an X11 program wherever an X server answers, also on a
+/// Wayland desktop, which runs one for such programs. Wayland lets no program place its
+/// own window, keep it above the others or hear the mouse outside it, and the overlay
+/// needs all three.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn as_x11() -> Option<eframe::EventLoopBuilderHook> {
+    use winit::platform::x11::EventLoopBuilderExtX11 as _;
+    x11rb::connect(None).is_ok().then(|| -> eframe::EventLoopBuilderHook {
+        Box::new(|builder| {
+            builder.with_x11();
+        })
+    })
+}
+
 fn main() -> eframe::Result {
     // `nai-ma-speak --decode shot.png` reads a strip from a screenshot.
     let args: Vec<String> = std::env::args().collect();
@@ -118,6 +132,8 @@ fn main() -> eframe::Result {
             // The renderer only gets an alpha channel when the root window asks
             // for one; without it the overlay is drawn solid black.
             .with_transparent(true),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        event_loop_builder: as_x11(),
         ..Default::default()
     };
 

@@ -117,8 +117,142 @@ pub fn watch(ui: UiSender, places: Shared) -> bool {
     NSEvent::addGlobalMonitorForEventsMatchingMask_handler(events, &handler).map(std::mem::forget).is_some()
 }
 
-/// Elsewhere the mouse is not heard, and the wheel is left to the addon.
-#[cfg(not(target_os = "macos"))]
-pub fn watch(_ui: UiSender, _places: Shared) -> bool {
-    false
+/// Starts listening and returns whether that worked. The system calls a mouse hook
+/// before it moves the pointer, and waits for it: so the hook has a thread of its own,
+/// where nothing the window does can hold it up, and only looks at each event.
+#[cfg(windows)]
+pub fn watch(ui: UiSender, places: Shared) -> bool {
+    use std::cell::OnceCell;
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, MSLLHOOKSTRUCT, WHEEL_DELTA, WH_MOUSE_LL,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    };
+
+    thread_local! {
+        /// The hook is called with nothing of ours, on the thread that set it.
+        static LISTENER: OnceCell<Listener> = const { OnceCell::new() };
+    }
+
+    unsafe extern "system" fn hook(code: i32, kind: WPARAM, event: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            // For a mouse event the system passes a valid MSLLHOOKSTRUCT.
+            let event = unsafe { &*(event as *const MSLLHOOKSTRUCT) };
+            let held = |button| unsafe { GetAsyncKeyState(button as i32) } < 0;
+            let what = match kind as u32 {
+                // With a button held the game turns the camera, the pointer hidden where
+                // it was, and the wheel moves the camera in and out.
+                WM_MOUSEWHEEL if held(VK_LBUTTON) || held(VK_RBUTTON) => None,
+                // How far the wheel turned is the upper half, a notch counting 120.
+                WM_MOUSEWHEEL => Some(Heard::Wheel((event.mouseData >> 16) as i16 as f32 / WHEEL_DELTA as f32)),
+                WM_LBUTTONDOWN => Some(Heard::Pressed),
+                WM_LBUTTONUP => Some(Heard::Released),
+                WM_MOUSEMOVE => Some(Heard::Moved),
+                _ => None,
+            };
+            if let Some(what) = what {
+                // In pixels from the main display's top-left corner.
+                let at = (event.pt.x as f32, event.pt.y as f32);
+                LISTENER.with(|listener| {
+                    if let Some(listener) = listener.get() {
+                        listener.heard(what, at);
+                    }
+                });
+            }
+        }
+        // Every event goes on to the game and everything else, unchanged.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, kind, event) }
+    }
+
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        LISTENER.with(|listener| {
+            listener.get_or_init(|| Listener::new(ui, places));
+        });
+        let set = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0) };
+        let _ = tell.send(!set.is_null());
+        // The system calls the hook while this thread waits for messages, of which it gets
+        // none: the hook lasts as long as the app does.
+        let mut message = unsafe { std::mem::zeroed() };
+        while !set.is_null() && unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) } > 0 {}
+    });
+    told.recv().unwrap_or(false)
+}
+
+/// Starts listening and returns whether that worked: it does wherever an X server
+/// answers. On a Wayland desktop that server only hears the mouse over the windows of
+/// X11 programs, which the game and the overlay are (see `main`). It has a thread of
+/// its own, waiting for what the server tells.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn watch(ui: UiSender, places: Shared) -> bool {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xinput::{ConnectionExt as _, Device, EventMask, XIEventMask};
+    use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
+    use x11rb::protocol::Event;
+
+    // The server's numbers for the left button and for a notch of the wheel each way.
+    const LEFT: u32 = 1;
+    const WHEEL_UP: u32 = 4;
+    const WHEEL_DOWN: u32 = 5;
+
+    fn what(event: &Event) -> Option<Heard> {
+        match event {
+            Event::XinputRawButtonPress(press) => match press.detail {
+                LEFT => Some(Heard::Pressed),
+                WHEEL_UP => Some(Heard::Wheel(1.0)),
+                WHEEL_DOWN => Some(Heard::Wheel(-1.0)),
+                _ => None,
+            },
+            Event::XinputRawButtonRelease(release) if release.detail == LEFT => Some(Heard::Released),
+            Event::XinputRawMotion(_) => Some(Heard::Moved),
+            _ => None,
+        }
+    }
+
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let listen = || -> Result<(), Box<dyn std::error::Error>> {
+            let (server, screen) = x11rb::connect(None)?;
+            let root = server.setup().roots[screen].root;
+            // Asked for as version 2.1, the events also come while the game holds the
+            // pointer, as it does for as long as a button is down.
+            server.xinput_xi_query_version(2, 1)?.reply()?;
+            let events = XIEventMask::RAW_BUTTON_PRESS | XIEventMask::RAW_BUTTON_RELEASE | XIEventMask::RAW_MOTION;
+            let all = EventMask { deviceid: Device::ALL_MASTER.into(), mask: vec![events] };
+            server.xinput_xi_select_events(root, &[all])?.check()?;
+            let _ = tell.send(());
+            let listener = Listener::new(ui, places);
+            let mut next = None;
+            loop {
+                let event = match next.take() {
+                    Some(event) => event,
+                    None => server.wait_for_event()?,
+                };
+                let Some(heard) = what(&event) else { continue };
+                // Of the moves that have piled up only the last matters: a mouse may
+                // tell of thousands a second, and each one costs a question below.
+                if matches!(heard, Heard::Moved) {
+                    next = server.poll_for_event()?;
+                    if matches!(next.as_ref().and_then(what), Some(Heard::Moved)) {
+                        continue;
+                    }
+                }
+                // The events tell how far the mouse moved, not where the pointer is.
+                let pointer = server.query_pointer(root)?.reply()?;
+                // With a button held the game turns the camera, the pointer hidden where
+                // it was, and the wheel moves the camera in and out.
+                let held = pointer.mask.intersects(KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3);
+                if !(held && matches!(heard, Heard::Wheel(_))) {
+                    listener.heard(heard, (pointer.root_x as f32, pointer.root_y as f32));
+                }
+            }
+        };
+        if let Err(error) = listen() {
+            crate::diag::log(format!("mouse: the X server is not heard: {error}"));
+        }
+    });
+    // Without a word the thread has ended: no server, or one that does not tell.
+    told.recv().is_ok()
 }
