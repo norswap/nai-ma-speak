@@ -1,3 +1,4 @@
 backlog.json
 .DS_Store
-*.local.md
+*.local
+*.local.*
