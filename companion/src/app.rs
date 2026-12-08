@@ -229,6 +229,10 @@ pub struct CompanionApp {
     /// Whether the overlay was on a chat tab last frame, and where it was last sent.
     overlay_anchored: bool,
     overlay_sent: Option<egui::Pos2>,
+    /// The size last wanted of the overlay's window, and the other size it was last seen
+    /// to have without a change of the wanted one.
+    overlay_wanted: Option<egui::Vec2>,
+    overlay_off: Option<egui::Vec2>,
     overlay_hidden: bool,
     /// The settings show the fields for typing an endpoint, or a Claude model, by hand.
     custom_endpoint: bool,
@@ -591,6 +595,8 @@ impl CompanionApp {
             addon_version: None,
             overlay_anchored: false,
             overlay_sent: None,
+            overlay_wanted: None,
+            overlay_off: None,
             overlay_hidden: false,
             custom_endpoint: draft.endpoint_preset().is_none(),
             custom_claude_model: draft.claude_preset().is_none(),
@@ -2173,13 +2179,14 @@ impl CompanionApp {
         let bar_scroll = self.bar_scroll.take();
         let hovered = self.hovered;
         let held = self.held;
-        let (mut bar, mut bar_zone, mut hold, mut scale) = (None, None, None, 1.0);
+        let (mut bar, mut bar_zone, mut hold, mut scale, mut real_size) = (None, None, None, 1.0, None);
         let pill = self.reply_pill(ctx);
         let lines: Vec<&OverlayLine> = self.lines_of(&self.character).collect();
         let names = self.draft.translate_names.then_some(&self.names);
 
         show_window(ctx, overlay_id(), builder, |root, _class| {
             let ctx = root.ctx().clone();
+            real_size = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size());
             if hidden {
                 return;
             }
@@ -2305,6 +2312,17 @@ impl CompanionApp {
             });
         });
         self.overlay_rect = rect;
+        // A size only goes to the window when the wanted one changes, so one the system
+        // gives the window meanwhile would stay: macOS has brought back a size from
+        // another screen. Each such size is asked away once, should the window keep it.
+        let wanted = egui::Vec2::from(size);
+        let settled = self.overlay_wanted.replace(wanted) == Some(wanted);
+        let off = real_size.filter(|real| anchored && settled && (*real - wanted).abs().max_elem() > 1.0);
+        if let Some(real) = off.filter(|_| off != self.overlay_off) {
+            crate::diag::log(format!("overlay: its window was {real:?}, made {wanted:?} again"));
+            ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::InnerSize(wanted));
+        }
+        self.overlay_off = off;
         self.bar = bar;
         self.held = hold;
         *self.places.lock().unwrap() = crate::mouse::Places { overlay: on_screen, bar: bar_zone, scale };
