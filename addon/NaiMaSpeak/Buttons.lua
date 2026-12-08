@@ -1,10 +1,11 @@
 local _, ns = ...
 
--- The Translate and App buttons on the chat window, and replies typed as
+-- The Translate and Options buttons on the chat window, and replies typed as
 -- "/tr /g hello". The addon cannot reach the companion except through the
--- pixel strip, so a click or a reply is sent as a strip line:
---   "C\treply" or "C\tsettings"   a button was clicked
---   "R\t<English>"                translate this and copy it for pasting
+-- pixel strip, so what is asked of it is sent as a strip line:
+--   "C\treply"      the Translate button: open or close the box for typing a reply
+--   "C\tsettings"   the options menu: show or hide the companion app's window
+--   "R\t<English>"  translate this and copy it for pasting
 -- The companion shows the progress; the addon never learns the result.
 
 local PLACES = {
@@ -35,7 +36,18 @@ local L, R, T, B = 0, 0.625, 0, 0.6875
 -- moves it right and up by half the small font's height.
 local TURNED_SHIFT = 5
 
-local function MakeButton(text, length, command)
+-- The menu of the Options button and of the minimap button: the addon's options, or the
+-- companion app's window. A client without the game's menus gets the app's window.
+function ns.OptionsMenu(owner)
+    if not (MenuUtil and MenuUtil.CreateContextMenu) then return ns.SendCommand("settings") end
+    MenuUtil.CreateContextMenu(owner, function(_, menu)
+        menu:CreateTitle("Nai Ma Speak")
+        menu:CreateButton("AddOn Options", function() ns.OpenOptions() end)
+        menu:CreateButton("App Options", function() ns.SendCommand("settings") end)
+    end)
+end
+
+local function MakeButton(text, length, clicked)
     local button = CreateFrame("Button", nil, bar)
     button:SetNormalTexture(ART .. "Up")
     button:SetPushedTexture(ART .. "Down")
@@ -44,16 +56,15 @@ local function MakeButton(text, length, command)
     button.label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     button.label:SetText(text)
     button.length = length
-    button:SetScript("OnClick", function() ns.SendCommand(command) end)
+    button:SetScript("OnClick", clicked)
     buttons[#buttons + 1] = button
 end
 
 local function Build()
     bar = CreateFrame("Frame", "NaiMaSpeakButtons", UIParent)
     bar:SetFrameStrata("MEDIUM")
-    MakeButton("Translate", 72, "reply")
-    -- "App", not "Settings": the addon has settings of its own, in the game's options.
-    MakeButton("App", 44, "settings")
+    MakeButton("Translate", 72, function() ns.SendCommand("reply") end)
+    MakeButton("Options", 58, ns.OptionsMenu)
 end
 
 -- Lays the buttons out side by side, or one above the other with their text turned a

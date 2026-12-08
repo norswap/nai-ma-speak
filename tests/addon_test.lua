@@ -653,15 +653,17 @@ GetPhysicalScreenSize = screen
 Check("and one dropped past the edge stays on the screen", Origin(), right .. ",0")
 NaiMaSpeakDB.stripPosition = "topleft"
 
+ns.OptionsMenu()
+Check("without the game's menus, the options menu shows the companion app's window", Frames(), { "C | settings" })
 local entries = {}
 MenuUtil = {
     CreateContextMenu = function(_, fill)
         fill(nil, { CreateTitle = function() end, CreateButton = function(_, text, click) entries[text] = click end })
     end,
 }
-ns.MinimapMenu()
+ns.OptionsMenu()
 entries["App Options"]()
-Check("the minimap menu shows the companion app's window", Frames(), { "C | settings" })
+Check("the options menu shows the companion app's window", Frames(), { "C | settings" })
 printed = {}
 entries["AddOn Options"]()
 Check("and opens the addon's options, or says there are none", #printed, 1)

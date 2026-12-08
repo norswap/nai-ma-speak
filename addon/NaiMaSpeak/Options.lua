@@ -93,7 +93,7 @@ local function Build()
         .. "then appear in the overlay in their place within seconds. Lines it already has are not shown twice.")
 
     local buttons = Settings.RegisterAddOnSetting(category, "NaiMaSpeak_buttons", "buttons", ns.db,
-        Settings.VarType.String, "Translate and App buttons", "tabs")
+        Settings.VarType.String, "Buttons on the chat window", "tabs")
     Settings.CreateDropdown(category, buttons, function()
         local container = Settings.CreateControlTextContainer()
         container:Add("tabs", "On the tab row")
@@ -102,7 +102,7 @@ local function Build()
         container:Add("hidden", "Hidden")
         return container:GetData()
     end, "Where the two buttons sit on the main chat window. Translate opens and closes the box for typing a reply; "
-        .. "App shows and hides the companion app's window over the game.")
+        .. "Options opens a menu with these options and the companion app's window.")
     Settings.SetOnValueChangedCallback("NaiMaSpeak_buttons", function() ns.PlaceButtons() end, ns)
 
     local strip = Settings.RegisterAddOnSetting(category, "NaiMaSpeak_stripPosition", "stripPosition", ns.db,

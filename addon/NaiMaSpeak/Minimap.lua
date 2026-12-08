@@ -1,8 +1,8 @@
 local _, ns = ...
 
--- A button on the rim of the minimap. A click opens a menu with the addon's options
--- and the companion app's window, which is what the App button on the chat window
--- shows. The button can be dragged round the minimap, and turned off in the options.
+-- A button on the rim of the minimap. A click opens the menu that the Options button on
+-- the chat window opens: the addon's options, or the companion app's window. The button
+-- can be dragged round the minimap, and turned off in the options.
 
 local button
 
@@ -27,14 +27,6 @@ local function Follow()
     Place()
 end
 
-function ns.MinimapMenu(owner)
-    MenuUtil.CreateContextMenu(owner, function(_, menu)
-        menu:CreateTitle("Nai Ma Speak")
-        menu:CreateButton("AddOn Options", function() ns.OpenOptions() end)
-        menu:CreateButton("App Options", function() ns.SendCommand("settings") end)
-    end)
-end
-
 -- Looks like the other addons' minimap buttons: an icon in a round gold border.
 local function Build()
     button = CreateFrame("Button", "NaiMaSpeakMinimapButton", Minimap)
@@ -56,7 +48,7 @@ local function Build()
     border:SetPoint("TOPLEFT")
 
     button:RegisterForClicks("AnyUp")
-    button:SetScript("OnClick", ns.MinimapMenu)
+    button:SetScript("OnClick", ns.OptionsMenu)
     button:RegisterForDrag("LeftButton")
     button:SetScript("OnDragStart", function(self) self:SetScript("OnUpdate", Follow) end)
     button:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
