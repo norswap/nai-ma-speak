@@ -92,6 +92,7 @@ end
 
 ns.On("PLAYER_LOGIN", function()
     ns.RetireOld()
+    if ns.InitBlock then ns.InitBlock() end
     if ns.InitChat then ns.InitChat() end
     if ns.InitLayout then ns.InitLayout() end
     if ns.InitTabs then ns.InitTabs() end
@@ -173,6 +174,8 @@ local commands = {
         ns.Print("Lines sent: " .. ((ns.db.sourceWindow or "") == "" and "all chat" or ("what the " .. ns.db.sourceWindow .. " window shows")))
         ns.Print("Chat window copying: " .. tostring(ns.mirrorSource))
         ns.Print(ns.HiddenChat())
+        ns.Print(ns.BlockState())
+        ns.Print(ns.CommunityContent())
         ns.Print("Link clicks: " .. tostring(ns.linkSource))
         ns.Print("Overlay scrolling: " .. tostring(ns.wheelSource))
         ns.Print("Chat window buttons: " .. tostring(ns.buttonSource))

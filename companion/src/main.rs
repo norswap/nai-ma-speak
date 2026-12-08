@@ -3,6 +3,7 @@
 mod app;
 mod backends;
 mod backlog;
+mod block;
 mod clipboard;
 mod config;
 mod diag;

@@ -1,0 +1,296 @@
+//! Reads the addon's text block off the screen: chat the game keeps from addons, which
+//! the addon has the game draw beside the pixel strip for a moment (see
+//! addon/NaiMaSpeak/Block.lua). It is drawn in the code font (tools/codefont.py), in
+//! which a character's glyph spells its code point in blocks as large as the strip's,
+//! so it is read exactly. A glyph is 6 by 6 blocks:
+//!
+//! ```text
+//!     B d d d d .     B: the bar, lit in every glyph, by which a glyph is found
+//!     B d d d d .     d: the code point's 16 bits, highest first, row by row
+//!     B d d d d .     c: two check bits for the high byte, then two for the low byte
+//!     B d d d d .     .: always dark, the gap to the next glyph and the next row
+//!     . c c c c .
+//!     . . . . . .
+//! ```
+//!
+//! The block shows a start character, the number of a chat line in three characters,
+//! then, each after a hole character, the stretches of text that go in that line's holes,
+//! then an end character. The game wraps it into rows no wider than the block.
+//! Around the text the game's own picture shows, right up to the glyphs, and a shape in
+//! it may pass for a glyph; only what reads as all of that, from start to end, is taken
+//! for the block's text.
+
+use crate::markup::HOLE;
+use xcap::image::RgbaImage;
+
+/// What the text block shows: what goes in the holes of the chat line `number`, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub number: u64,
+    pub parts: Vec<String>,
+}
+
+/// Starts and ends what the block shows: U+FFF9 and U+FFFB, which start and end an
+/// annotation. Without them the text is cut short, or is not the block's.
+const START: char = '\u{fff9}';
+const END: char = '\u{fffb}';
+
+/// A pixel with a channel brighter than this is lit. The block is drawn dimmed on black,
+/// and text the game colors keeps a bright channel.
+const LIT: u8 = 40;
+
+/// The two check bits of a byte: they change with any one of its bits.
+fn check(byte: u32) -> [bool; 2] {
+    [(byte & 0xAA).count_ones().is_multiple_of(2), (byte & 0x55).count_ones().is_multiple_of(2)]
+}
+
+/// A picture of the block, and the side of a glyph's block in its pixels.
+#[derive(Clone, Copy)]
+struct Picture<'a> {
+    img: &'a RgbaImage,
+    size: i64,
+}
+
+impl Picture<'_> {
+    fn lit(&self, x: i64, y: i64) -> bool {
+        let inside = x >= 0 && y >= 0 && x < self.img.width() as i64 && y < self.img.height() as i64;
+        inside && self.img.get_pixel(x as u32, y as u32).0[..3].iter().any(|channel| *channel > LIT)
+    }
+
+    /// Whether the block whose corner is here is lit: most of its pixels are.
+    fn block(&self, x: i64, y: i64) -> bool {
+        let pixels = (0..self.size).flat_map(|dy| (0..self.size).map(move |dx| (dx, dy)));
+        2 * pixels.filter(|(dx, dy)| self.lit(x + dx, y + dy)).count() as i64 > self.size * self.size
+    }
+
+    /// Whether a glyph's bar may have its corner here: four blocks lit and a dark one
+    /// under them. Nothing outside the glyph is asked about: the game's picture may be
+    /// right above the text or beside it, lit.
+    fn bar(&self, x: i64, y: i64) -> bool {
+        let s = self.size;
+        (0..4).all(|row| self.block(x, y + row * s)) && !self.block(x, y + 4 * s)
+    }
+
+    /// The character whose glyph has its corner here: U+FFFD for one the font does not
+    /// have, which it draws with every bit lit and no check bit, and none where the check
+    /// bits do not fit, which is no glyph, or one with something drawn over it.
+    fn glyph(&self, x: i64, y: i64) -> Option<char> {
+        let s = self.size;
+        let bit = |column: i64, row: i64| self.block(x + (1 + column) * s, y + row * s);
+        let bits = (0..4).flat_map(|row| (0..4).map(move |column| (column, row)));
+        let code = bits.fold(0, |code, (column, row)| code << 1 | bit(column, row) as u32);
+        let checks: Vec<bool> = (0..4).map(|column| bit(column, 4)).collect();
+        if code == 0xFFFF && checks.iter().all(|lit| !lit) {
+            return Some(char::REPLACEMENT_CHARACTER);
+        }
+        let in_font = matches!(code, 0x20..=0x7E | 0xA0..=0xD7FF | 0xE000..=0xFFFD);
+        char::from_u32(code).filter(|_| in_font && checks == [check(code >> 8), check(code & 0xFF)].concat())
+    }
+
+    /// The row of glyphs that starts here, and whether it is full: no further glyph
+    /// would fit in the picture. The game sets glyphs a little further apart than the
+    /// font asks, so each next one is looked for by its bar; every character has one, a
+    /// space too. The row ends at what is no glyph: past a row that is not full, the
+    /// game's own picture may show.
+    fn row(&self, mut x: i64, y: i64) -> (String, bool) {
+        let (mut text, mut step) = (String::new(), 0);
+        while let Some(glyph) = self.glyph(x, y) {
+            text.push(glyph);
+            let next = (x + 6 * self.size..=x + 7 * self.size).find(|next| self.bar(*next, y) && self.glyph(*next, y).is_some());
+            let Some(next) = next else { break };
+            (step, x) = (next - x, next);
+        }
+        (text, step > 0 && x + 2 * step > self.img.width() as i64)
+    }
+
+    /// The text whose first glyph has its corner here, its rows joined. The game wraps a
+    /// long text into rows and does not draw a space it wraps at. One is put back where a
+    /// row ends and the next starts with Latin letters, digits or punctuation, which the
+    /// game only parts at a space; unless the row is full of them, with no space: that is
+    /// a word longer than a row, which the game parts where the row ends. Chinese it
+    /// parts anywhere.
+    fn text(&self, x: i64, mut y: i64) -> String {
+        let mut text = String::new();
+        let mut word = false; // the row before was one unbroken stretch of a longer word
+        loop {
+            let (row, full) = self.row(x, y);
+            let latin = |a: char, b: char| a.is_ascii_graphic() && b.is_ascii_graphic();
+            if !word && text.chars().last().zip(row.chars().next()).is_some_and(|(a, b)| latin(a, b)) {
+                text.push(' ');
+            }
+            word = full && row.chars().all(|c| c.is_ascii_graphic());
+            text.push_str(&row);
+            match (y + 5 * self.size + 1..=y + 8 * self.size).find(|next| self.bar(x, *next)) {
+                Some(next) => y = next,
+                None => return text,
+            }
+        }
+    }
+}
+
+/// What is drawn in the code font in `img`, with blocks of `size` pixels, read from each
+/// place where the glyph `first` is, top to bottom and left to right.
+fn texts(img: &RgbaImage, size: u32, first: impl Fn(Option<char>) -> bool + 'static) -> impl Iterator<Item = String> + '_ {
+    let picture = Picture { img, size: size.max(1) as i64 };
+    let (width, height) = (img.width() as i64, img.height() as i64);
+    let starts = move |(x, y): &(i64, i64)| picture.lit(*x, *y) && picture.bar(*x, *y) && first(picture.glyph(*x, *y));
+    (0..height).flat_map(move |y| (0..width).map(move |x| (x, y))).filter(starts).map(move |(x, y)| picture.text(x, y))
+}
+
+/// A line's number as the block shows it, to take little room: three characters, each
+/// 15 bits of it counted from U+4E00, the highest first.
+fn number(short: &str) -> Option<u64> {
+    let digits: Vec<u64> = short.chars().map(|c| (c as u64).checked_sub(0x4E00).filter(|digit| *digit < 0x8000)).collect::<Option<_>>()?;
+    (digits.len() == 3).then(|| digits.iter().fold(0, |number, digit| number << 15 | digit))
+}
+
+/// What a text says the block shows, if it is the block's whole text.
+fn parse(text: &str) -> Option<Shown> {
+    let mut parts = text.strip_prefix(START)?.split_once(END)?.0.split(HOLE);
+    let number = number(parts.next()?)?;
+    let parts: Vec<String> = parts.map(str::to_string).collect();
+    (!parts.is_empty()).then_some(Shown { number, parts })
+}
+
+/// What the text block in `img` shows, if it is up. `size` is the side of a block of its
+/// glyphs in the picture.
+pub fn read(img: &RgbaImage, size: u32) -> Option<Shown> {
+    texts(img, size, |glyph| glyph == Some(START)).find_map(|text| parse(&text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xcap::image::Rgba;
+
+    /// Draws rows of text as the game does: glyphs one pixel further apart than their six
+    /// blocks, rows six blocks apart, in the given gray. U+FFFF is drawn as the font draws
+    /// a character it does not have.
+    fn draw(img: &mut RgbaImage, rows: &[&str], size: u32, at: (u32, u32), gray: u8) {
+        let mut block = |x: u32, y: u32| {
+            for (dx, dy) in (0..size).flat_map(|dy| (0..size).map(move |dx| (dx, dy))) {
+                img.put_pixel(x + dx, y + dy, Rgba([gray, gray, gray, 255]));
+            }
+        };
+        for (line, row) in rows.iter().enumerate() {
+            for (place, character) in row.chars().enumerate() {
+                let (x, y) = (at.0 + place as u32 * (6 * size + 1), at.1 + line as u32 * 6 * size);
+                let code = character as u32;
+                (0..4).for_each(|bar| block(x, y + bar * size));
+                for bit in (0..16).filter(|bit| code >> (15 - bit) & 1 == 1) {
+                    block(x + (1 + bit % 4) * size, y + bit / 4 * size);
+                }
+                let checks = [check(code >> 8), check(code & 0xFF)].concat();
+                for column in (0..4).filter(|column| checks[*column as usize] && code != 0xFFFF) {
+                    block(x + (1 + column) * size, y + 4 * size);
+                }
+            }
+        }
+    }
+
+    /// The rows drawn on black, in a picture as wide as 20 glyphs and a margin.
+    fn paint(rows: &[&str], size: u32, at: (u32, u32), gray: u8) -> RgbaImage {
+        let mut img = RgbaImage::from_pixel(at.0 + 20 * (6 * size + 1) + 2, 120, Rgba([0, 0, 0, 255]));
+        draw(&mut img, rows, size, at, gray);
+        img
+    }
+
+    /// A line's number as the block shows it.
+    fn short(number: u64) -> String {
+        [30, 15, 0].iter().filter_map(|shift| char::from_u32(0x4E00 + (number >> shift & 0x7FFF) as u32)).collect()
+    }
+
+    /// What the block shows for a line, cut into rows of at most 20 glyphs.
+    fn rows(number: u64, parts: &[&str]) -> Vec<String> {
+        let text: Vec<char> = format!("{START}{}{HOLE}{}{END}", short(number), parts.join(&HOLE.to_string())).chars().collect();
+        text.chunks(20).map(|row| row.iter().collect()).collect()
+    }
+
+    fn read_rows(rows: &[String], size: u32, at: (u32, u32), gray: u8) -> Option<Shown> {
+        read(&paint(&rows.iter().map(String::as_str).collect::<Vec<_>>(), size, at, gray), size)
+    }
+
+    #[test]
+    fn reads_a_line_s_number_and_what_goes_in_its_holes() {
+        let shown = Shown { number: 1795811531002, parts: vec!["Nors Darkraven-暗影之月".into(), "副本缺補+1[雷霆之怒]".into()] };
+        let drawn = rows(shown.number, &["Nors Darkraven-暗影之月", "副本缺補+1[雷霆之怒]"]);
+        // As small as the addon draws it and as large as a dense screen shows it; dimmed
+        // as the addon draws it, and as bright as HDR may make it.
+        for (size, gray) in [(1, 128), (2, 128), (2, 255), (3, 128), (4, 200)] {
+            assert_eq!(read_rows(&drawn, size, (5, 9), gray), Some(shown.clone()), "size {size}, gray {gray}");
+        }
+        // Nothing drawn, a text cut short at its end and at its start, one for no hole, and
+        // one whose number is not three of its characters.
+        let number = short(7);
+        let others = [String::new(), format!("{START}{number}{HOLE}ab"), format!("{number}{HOLE}ab{END}"), format!("{START}{number}{END}"), format!("{START}17{HOLE}ab{END}")];
+        for other in others {
+            assert_eq!(read_rows(std::slice::from_ref(&other), 2, (0, 0), 128), None, "{other:?}");
+        }
+    }
+
+    /// The game does not draw the space it wraps at.
+    #[test]
+    fn joins_rows_and_puts_back_the_space_the_game_wrapped_at() {
+        let start = format!("{START}{}{HOLE}need a tank", short(7));
+        let rows = [start.as_str(), "and two dps 今天晚上", "八点开团 pst", "now see", "wowhead.com/item=123", "45/thunderfury now\u{fffb}"];
+        let wanted = "need a tank and two dps 今天晚上八点开团 pst now see wowhead.com/item=12345/thunderfury now";
+        assert_eq!(read(&paint(&rows, 2, (3, 3), 128), 2).map(|shown| shown.parts), Some(vec![wanted.to_string()]));
+    }
+
+    #[test]
+    fn marks_a_character_the_font_does_not_have() {
+        let drawn = rows(7, &["a\u{ffff}b"]);
+        assert_eq!(read_rows(&drawn, 2, (0, 0), 128).map(|shown| shown.parts), Some(vec!["a\u{fffd}b".to_string()]));
+    }
+
+    /// Something drawn over a glyph, the mouse pointer say: the text is not read until
+    /// it is whole again.
+    #[test]
+    fn reads_no_text_with_something_over_it() {
+        let drawn = rows(7, &["ab"]);
+        let mut img = paint(&drawn.iter().map(String::as_str).collect::<Vec<_>>(), 2, (0, 0), 128);
+        assert!(read(&img, 2).is_some());
+        // Over the b's bits, its bar left alone.
+        let x = 6 * 13;
+        (2..12).for_each(|dx| (0..10).for_each(|dy| img.put_pixel(x + dx, dy, Rgba([200, 200, 0, 255]))));
+        assert_eq!(read(&img, 2), None);
+    }
+
+    /// The block's text is as high as its rows and no higher, with the game's picture
+    /// around it, lit right up to the glyphs: shapes there that pass for glyphs are not
+    /// taken for its text, before it or after its end, and its first glyphs are found
+    /// under whatever is above them.
+    #[test]
+    fn reads_a_text_in_the_middle_of_the_game_s_picture() {
+        let mut img = RgbaImage::from_pixel(700, 120, Rgba([90, 60, 140, 255]));
+        (38..300).for_each(|x| (58..74).for_each(|y| img.put_pixel(x, y, Rgba([0, 0, 0, 255]))));
+        let drawn = rows(1795811531002, &["副本缺補"]);
+        draw(&mut img, &[&drawn[0]], 2, (40, 60), 128);
+        (400..500).for_each(|x| (20..50).for_each(|y| img.put_pixel(x, y, Rgba([0, 0, 0, 255]))));
+        draw(&mut img, &["\u{fff9}42"], 2, (400, 20), 230);
+        (40..60).for_each(|x| (74..90).for_each(|y| img.put_pixel(x, y, Rgba([0, 0, 0, 255]))));
+        draw(&mut img, &["?"], 2, (40, 74), 230);
+        assert_eq!(read(&img, 2), Some(Shown { number: 1795811531002, parts: vec!["副本缺補".into()] }));
+    }
+
+    fn fixture(bytes: &[u8]) -> RgbaImage {
+        xcap::image::load_from_memory(bytes).expect("fixture").to_rgba8()
+    }
+
+    /// The code font as the game drew it, with blocks of 2 pixels: an item link shows as
+    /// its name in brackets, in the item's color.
+    #[test]
+    fn reads_the_code_font_as_the_game_draws_it() {
+        let img = fixture(include_bytes!("../tests/fixtures/code-font-2px.png"));
+        assert_eq!(texts(&img, 2, |_| true).next().as_deref(), Some("奶妈 Speak 治疗 123 [雷霆之怒] ok"));
+    }
+
+    /// A text the game wrapped into three rows, with blocks of 3 pixels: at a space, which
+    /// it did not draw, and twice within Chinese.
+    #[test]
+    fn reads_rows_as_the_game_wraps_them() {
+        let img = fixture(include_bytes!("../tests/fixtures/code-font-wrapped.png"));
+        let wanted = "The quick brown fox jumps over the lazy dog, twice. 今天晚上八点开团打团队副本，需要两个治疗和一个坦克，有兴趣的密我。";
+        assert_eq!(texts(&img, 3, |_| true).next().as_deref(), Some(wanted));
+    }
+}

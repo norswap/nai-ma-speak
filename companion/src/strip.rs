@@ -3,8 +3,9 @@
 //! blocks, then [seq][len hi][len lo][text...][fletcher16 hi][fletcher16 lo] packed
 //! 3 bytes into 4 blocks. Under the frame, a ninth row shows the 64 colors in order.
 
+use crate::block;
 use crate::markup::ChatLine;
-use crate::protocol::{self, Message};
+use crate::protocol::{self, Handling, Message, TextBlock};
 use crate::worker::{Job, UiEvent, UiSender};
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
@@ -363,51 +364,95 @@ fn size(lock: Lock) -> (u32, u32) {
     (COLS as u32 * lock.block, (ROWS as u32 + 1) * lock.block)
 }
 
-/// The capture rectangle, in the monitor's points, that holds a strip found
-/// at `lock` in a full capture taken in pixels. macOS takes regions in points
+/// A rectangle of a picture, in pixels: left, top, width, height.
+type Area = (u32, u32, u32, u32);
+
+/// The text block's rectangle in a picture with the strip at `lock`. The addon gives it
+/// in game pixels from the strip's top-left corner, and draws the strip with blocks of 2.
+/// What would lie off the picture's top or left is cut.
+fn beside(lock: Lock, [left, top, width, height]: [f32; 4]) -> Area {
+    let captured = lock.block as f32 / 2.0; // captured pixels per game pixel
+    let (x0, y0) = (lock.x as f32 + left * captured, lock.y as f32 + top * captured);
+    let (x1, y1) = (x0 + width * captured, y0 + height * captured);
+    let (x0, y0) = (x0.floor().max(0.0) as u32, y0.floor().max(0.0) as u32);
+    (x0, y0, (x1.ceil().max(0.0) as u32).saturating_sub(x0), (y1.ceil().max(0.0) as u32).saturating_sub(y0))
+}
+
+/// The rectangle that holds a strip found at `lock` and the text block beside it, if the
+/// addon has said where that is.
+fn area(lock: Lock, text_block: Option<TextBlock>) -> Area {
+    let (w, h) = size(lock);
+    let (mut x0, mut y0, mut x1, mut y1) = (lock.x, lock.y, lock.x + w, lock.y + h);
+    if let Some((x, y, w, h)) = text_block.map(|block| beside(lock, block.rect)) {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h));
+    }
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// The capture rectangle, in the monitor's points, that holds a rectangle of
+/// a full capture taken in pixels. macOS takes regions in points
 /// but captures in pixels, so on a HiDPI display (scale 2) the pixel
 /// coordinates must be halved; one point of margin absorbs the rounding.
-fn region_in_points(lock: Lock, scale: f32, max_w: u32, max_h: u32) -> Option<(u32, u32, u32, u32)> {
-    let (w, h) = size(lock);
-    let x0 = (lock.x as f32 / scale).floor() as u32;
-    let y0 = (lock.y as f32 / scale).floor() as u32;
-    let x1 = (((lock.x + w) as f32 / scale).ceil() as u32 + 1).min(max_w);
-    let y1 = (((lock.y + h) as f32 / scale).ceil() as u32 + 1).min(max_h);
+fn region_in_points((x, y, w, h): Area, scale: f32, max_w: u32, max_h: u32) -> Option<Area> {
+    let x0 = (x as f32 / scale).floor() as u32;
+    let y0 = (y as f32 / scale).floor() as u32;
+    let x1 = (((x + w) as f32 / scale).ceil() as u32 + 1).min(max_w);
+    let y1 = (((y + h) as f32 / scale).ceil() as u32 + 1).min(max_h);
     (x1 > x0 && y1 > y0).then(|| (x0, y0, x1 - x0, y1 - y0))
 }
 
-/// Reads the strip's own rectangle once it has been found. Returns what was captured
-/// too, and where the strip is in it if it is there, for a picture and a diagnosis of a
-/// strip that cannot be read.
-fn read_locked(monitor: &Monitor, lock: Lock) -> (Decoded, Option<(RgbaImage, Option<Lock>)>) {
+/// What one look at a strip found earlier gave.
+struct Look {
+    decoded: Decoded,
+    /// What was captured, and where the strip is in it if it is there, for a picture and
+    /// a diagnosis of a strip that cannot be read.
+    seen: Option<(RgbaImage, Option<Lock>)>,
+    /// What the text block shows, if it is up.
+    shown: Option<block::Shown>,
+}
+
+/// Reads the strip's own rectangle once it has been found, and with it the text block's,
+/// once the addon has said where that is.
+fn read_locked(monitor: &Monitor, lock: Lock, text_block: Option<TextBlock>) -> Look {
     let scale = if cfg!(target_os = "macos") {
         monitor.scale_factor().unwrap_or(1.0).max(1.0)
     } else {
         1.0
     };
-    if scale == 1.0 {
-        let (w, h) = size(lock);
-        return match monitor.capture_region(lock.x, lock.y, w, h) {
-            Ok(img) => {
-                let at = Lock { x: 0, y: 0, block: lock.block };
-                (decode(&img, at), Some((img, Some(at))))
-            }
-            Err(_) => (Decoded::Missing, None),
-        };
-    }
+    let (x, y, w, h) = area(lock, text_block);
     let max_w = monitor.width().unwrap_or(u32::MAX);
     let max_h = monitor.height().unwrap_or(u32::MAX);
-    let Some((x, y, w, h)) = region_in_points(lock, scale, max_w, max_h) else {
-        return (Decoded::Missing, None);
+    let (region, known) = if scale == 1.0 {
+        let region = (x, y, w.min(max_w.saturating_sub(x)), h.min(max_h.saturating_sub(y)));
+        (Some(region), Some(Lock { x: lock.x - x, y: lock.y - y, block: lock.block }))
+    } else {
+        (region_in_points((x, y, w, h), scale, max_w, max_h), None)
     };
-    match monitor.capture_region(x, y, w, h) {
-        // The capture comes back in pixels; finding the strip again inside it
-        // is cheap and avoids redoing the rounding.
-        Ok(img) => {
-            let found = find(&img);
-            (found.map_or(Decoded::Missing, |found| decode(&img, found)), Some((img, found)))
-        }
-        Err(_) => (Decoded::Missing, None),
+    let Some(Ok(img)) = region.map(|(x, y, w, h)| monitor.capture_region(x, y, w, h)) else {
+        return Look { decoded: Decoded::Missing, seen: None, shown: None };
+    };
+    // A capture asked for in points comes back in pixels; finding the strip again
+    // inside it is cheap and avoids redoing the rounding.
+    let at = known.or_else(|| find(&img));
+    let decoded = at.map_or(Decoded::Missing, |at| decode(&img, at));
+    let shown = at.zip(text_block).and_then(|(at, block)| {
+        let (x, y, w, h) = beside(at, block.rect);
+        // The strip's blocks are two game pixels a side.
+        block::read(&xcap::image::imageops::crop_imm(&img, x, y, w, h).to_image(), (at.block * block.pixels / 2).max(1))
+    });
+    Look { decoded, seen: Some((img, at)), shown }
+}
+
+/// Puts a chat line in the overlay and, if it is to be translated or explained, in the
+/// queue for that. `id` is the next line's number in the overlay, and is counted on.
+fn show(id: &mut u64, line: ChatLine, handling: Handling, jobs: &Sender<Job>, asked: &Sender<Job>, ui: &UiSender) {
+    let (event, job) = crate::worker::chat_line(*id, line, handling);
+    *id += 1;
+    ui.send(event);
+    // A line the player asked for does not wait behind the chat.
+    let queue = if handling.asked() { asked } else { jobs };
+    if let Some(job) = job {
+        let _ = queue.send(job);
     }
 }
 
@@ -426,9 +471,32 @@ const UNREADABLE_AFTER: Duration = Duration::from_secs(2);
 /// How many line numbers are remembered; the addon repeats far fewer lines than this.
 const HAD_MOST: usize = 2000;
 
+/// For how many lines what the text block showed is remembered.
+const FILLED_MOST: usize = 200;
+
 /// Sets the Status tab's line about the strip, unless it says that already.
 /// What the Status tab says while no strip is on any screen.
 pub const LOOKING: &str = "Looking for the pixel block. In game, type /tr /test.";
+
+/// What the Status tab says of the text block until the addon has shown it.
+pub const BLOCK_UNUSED: &str = "Not shown by the addon yet";
+
+/// What the Status tab says of the text block, and what the report says: where it is, how
+/// many texts were read from it, for which line the last was and whether that filled the
+/// line, and how many lines still miss text.
+fn block_note([left, top, width, height]: [f32; 4], read: u64, last: Option<(u64, bool)>, waiting: usize) -> (String, String) {
+    let status = match (read, waiting) {
+        (0, _) => "Shown by the addon, not read yet".to_string(),
+        (_, 0) => "Reading the text block".to_string(),
+        (_, waiting) => format!("Reading the text block; {waiting} lines wait for their text"),
+    };
+    let last = match last {
+        None => "nothing read from it yet".to_string(),
+        Some((number, true)) => format!("{read} texts read, the last for line {number}, which it filled"),
+        Some((number, false)) => format!("{read} texts read, the last for line {number}, which has not come or misses no text"),
+    };
+    (status, format!("{width}x{height} game pixels at {left},{top} from the pixel block; {last}; {waiting} lines miss text"))
+}
 
 fn tell(ui: &UiSender, told: &mut String, text: String) {
     if *told != text {
@@ -448,8 +516,21 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
         // those shown before a restart, then each one as it comes. A number that comes
         // again with another line is that line worded anew (the game has since named a
         // link in it), and goes on to take its place.
-        let mut had: BTreeMap<u64, ChatLine> =
-            crate::backlog::load(restored).into_iter().filter_map(|kept| Some((kept.line.number?, kept.line))).collect();
+        let mut had: BTreeMap<u64, (ChatLine, Handling)> = crate::backlog::load(restored)
+            .into_iter()
+            .filter_map(|kept| Some((kept.line.number?, (kept.line, Handling::Show))))
+            .collect();
+        // Where the addon's text block is, once it has said, and what the block has shown
+        // to go in the holes of which line. A line and what goes in its holes come by
+        // different ways, either one first.
+        let mut text_block: Option<TextBlock> = None;
+        // The last line of an earlier run: what such lines miss, the game shows no more.
+        let restored_last = had.keys().next_back().copied();
+        let mut filled: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        // For the Status tab: how many texts were read, and the last one's line and
+        // whether it filled that line.
+        let (mut read, mut last_read): (u64, Option<(u64, bool)>) = (0, None);
+        let mut block_told = String::new();
         let mut last_good = Instant::now();
         let mut unread_since: Option<Instant> = None;
         let mut told = String::new();
@@ -535,7 +616,21 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
             };
             let place = format!("on screen {} at {},{}", index + 1, lock.x, lock.y);
             // Finding the strip takes its three sync blocks; reading it takes every block.
-            let (decoded, seen) = read_locked(monitor, lock);
+            let Look { decoded, seen, shown } = read_locked(monitor, lock, text_block);
+            if let Some(shown) = shown.filter(|shown| filled.get(&shown.number) != Some(&shown.parts)) {
+                let missing = had.get(&shown.number).filter(|(line, _)| line.has_holes());
+                // The log names the line and counts; never the chat.
+                crate::diag::log(format!("text block: read {} parts for line {}, which {}", shown.parts.len(), shown.number, if missing.is_some() { "they fill" } else { "has not come or misses no text" }));
+                read += 1;
+                last_read = Some((shown.number, missing.is_some()));
+                if let Some((line, handling)) = missing {
+                    show(&mut next_line, line.filled(&shown.parts), *handling, &jobs, &asked, &ui);
+                }
+                filled.insert(shown.number, shown.parts);
+                while filled.len() > FILLED_MOST {
+                    filled.pop_first();
+                }
+            }
             // Once the strip has stayed unreadable a while, what was captured at its place
             // is kept for the report and what its colors look like is logged, once. The
             // log lines name colors and counts, never the chat.
@@ -587,28 +682,36 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
                                 Message::Command(_) if first => {}
                                 Message::Command(command) => ui.send(UiEvent::Command(command)),
                                 Message::Wheel { name, count } => ui.send(UiEvent::Wheel { name, count }),
+                                Message::TextBlock(block) => {
+                                    if text_block != Some(block) {
+                                        let [left, top, width, height] = block.rect;
+                                        crate::diag::log(format!("text block: {width}x{height} game pixels at {left},{top} from the strip, glyphs in blocks of {}", block.pixels));
+                                    }
+                                    text_block = Some(block);
+                                }
                                 Message::Version { addon, character } => {
                                     ui.send(UiEvent::AddonVersion(addon));
                                     ui.send(UiEvent::Character(character));
                                 }
                                 Message::Chat { line, handling } => {
                                     if let Some(number) = line.number {
-                                        if had.get(&number) == Some(&line) {
+                                        // A line with holes is a line's first wording: it does
+                                        // not take the place of one had since, read back whole,
+                                        // or of what was shown before a restart.
+                                        if had.get(&number).is_some_and(|(known, _)| *known == line || line.has_holes()) {
                                             continue;
                                         }
-                                        had.insert(number, line.clone());
+                                        had.insert(number, (line.clone(), handling));
                                     }
                                     while had.len() > HAD_MOST {
                                         had.pop_first();
                                     }
-                                    let (event, job) = crate::worker::chat_line(next_line, line, handling);
-                                    next_line += 1;
-                                    ui.send(event);
-                                    // A line the player asked for does not wait behind the chat.
-                                    let queue = if handling.asked() { &asked } else { &jobs };
-                                    if let Some(job) = job {
-                                        let _ = queue.send(job);
+                                    let parts = line.number.and_then(|number| filled.get(&number));
+                                    if let Some(last) = last_read.as_mut().filter(|last| parts.is_some() && line.number == Some(last.0)) {
+                                        last.1 = line.has_holes();
                                     }
+                                    let line = line.filled(parts.map_or(&[], Vec::as_slice));
+                                    show(&mut next_line, line, handling, &jobs, &asked, &ui);
                                 }
                             }
                         }
@@ -622,6 +725,15 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
                         crate::diag::log("strip: lost, no frame read at its place for 3 s");
                         locked = None;
                     }
+                }
+            }
+            if let Some(block) = text_block {
+                let came = had.range(restored_last.map_or(0, |last| last + 1)..);
+                let waiting = came.filter(|(number, (line, _))| line.has_holes() && !filled.contains_key(number)).count();
+                let (status, detail) = block_note(block.rect, read, last_read, waiting);
+                if detail != block_told {
+                    ui.send(UiEvent::TextBlock { status, detail: detail.clone() });
+                    block_told = detail;
                 }
             }
             thread::sleep(Duration::from_millis(80));
@@ -690,17 +802,36 @@ mod tests {
         let text = "7\t[Party] Lili\t副本缺補 密我";
         let full = paint(&encode(9, text), (0, 51), 4);
         let lock = find(&full).expect("strip found in the full capture");
-        let (x, y, w, h) = region_in_points(lock, 2.0, 400, 100).expect("region");
+        let (x, y, w, h) = region_in_points(area(lock, None), 2.0, 400, 100).expect("region");
         let region = xcap::image::imageops::crop_imm(&full, x * 2, y * 2, w * 2, h * 2).to_image();
         let found = find(&region).expect("strip found in the region capture");
         assert!(matches!(decode(&region, found), Decoded::Frame(f) if f.text == text));
+    }
+
+    /// The addon places the text block by the strip's corner, in game pixels, of which a
+    /// block of the strip is two.
+    #[test]
+    fn finds_the_text_block_by_the_strip() {
+        let below = [0.0, 22.0, 832.0, 84.0];
+        let lock = Lock { x: 100, y: 50, block: 2 };
+        assert_eq!(beside(lock, below), (100, 72, 832, 84));
+        assert_eq!(area(lock, Some(TextBlock { rect: below, pixels: 2 })), (100, 50, 832, 106));
+        assert_eq!(area(lock, None), (100, 50, 128, 18));
+        // A strip in the bottom right corner of a picture twice the game's size: the
+        // block is above it, its right edge in line with the strip's.
+        let lock = Lock { x: 3000, y: 2000, block: 4 };
+        let above = [-704.0, -88.0, 832.0, 84.0];
+        assert_eq!(beside(lock, above), (1592, 1824, 1664, 168));
+        assert_eq!(area(lock, Some(TextBlock { rect: above, pixels: 1 })), (1592, 1824, 1664, 212));
+        // What would lie off the picture is cut.
+        assert_eq!(beside(Lock { x: 10, y: 10, block: 2 }, above), (0, 0, 138, 6));
     }
 
     #[test]
     fn region_stays_on_screen() {
         // Bottom-right corner of a 1920x1080-point screen at scale 2.
         let lock = Lock { x: 3584, y: 2128, block: 4 };
-        let (x, y, w, h) = region_in_points(lock, 2.0, 1920, 1080).expect("region");
+        let (x, y, w, h) = region_in_points(area(lock, None), 2.0, 1920, 1080).expect("region");
         assert!(x + w <= 1920 && y + h <= 1080, "{x},{y} {w}x{h}");
     }
 

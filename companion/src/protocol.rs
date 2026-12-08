@@ -4,11 +4,19 @@
 //!
 //! - `0`, `1`, `T`, `E` or `N`, then prefix, body, `rrggbb`, the speaker's name and,
 //!   for `0` and `1`, the line's number (see `ChatLine::number`): a chat line. A number
-//!   that comes again with other text is the same line worded anew, to take its place. Prefix and body carry WoW color codes and together make the line as the
+//!   that comes again with other text is the same line worded anew, to take its place.
+//!   Prefix and body carry WoW color codes and together make the line as the
 //!   game shows it, in that color. With `0` the line is shown as it is; with `1` its
 //!   body is to be translated. `T`, `E` and `N` are a line the player clicked a link on,
 //!   handled ahead of the others: [T] to translate it again, [?] to explain it word by
 //!   word, [?N] to explain the speaker's name (prefix and body are then empty).
+//!   Prefix and body may have holes (`markup::HOLE`) where the game keeps text from the
+//!   addon; what goes in them comes by the text block (see `block`), under the line's
+//!   number. A speaker that is a hole is what goes in the first.
+//! - `B`, then the left, top, width and height of the text block, in game pixels from
+//!   the strip's top-left corner, and the side of a block of its glyphs, in game pixels;
+//!   sent when the block first shows a line, when it has moved, and every few seconds
+//!   while it is in use.
 //! - `L`, then one record per chat window separated by byte 30, each
 //!   "name, shown, left, top, width, height, font size, under a panel" separated by
 //!   byte 31. An addon before 0.4.1 leaves the last out.
@@ -20,7 +28,7 @@
 //!   the .toc when it started, and the name of the character played.
 //!
 //! The addon side is in `addon/NaiMaSpeak`: Chat.lua (chat lines), Layout.lua (`L`, `S`),
-//! Buttons.lua (`C`, `R`) and Core.lua (`V`).
+//! Block.lua (`B`), Buttons.lua (`C`, `R`) and Core.lua (`V`).
 
 use crate::layout::ChatWindow;
 use crate::markup::{self, ChatLine};
@@ -29,9 +37,18 @@ use crate::markup::{self, ChatLine};
 pub enum Message {
     Chat { line: ChatLine, handling: Handling },
     Windows(Vec<ChatWindow>),
+    TextBlock(TextBlock),
     Wheel { name: String, count: i64 },
     Command(Command),
     Version { addon: AddonVersion, character: String },
+}
+
+/// The addon's text block: its left, top, width and height in game pixels from the
+/// strip's top-left corner, and the side of a block of its glyphs in game pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextBlock {
+    pub rect: [f32; 4],
+    pub pixels: u32,
 }
 
 /// The addon the game holds. `running` is what its Lua files say and changes with
@@ -84,6 +101,12 @@ pub fn parse(line: &str) -> Option<Message> {
             let mut fields = rest.split('\t');
             let addon = AddonVersion { running: fields.next()?.into(), listed: fields.next()?.into() };
             Some(Message::Version { addon, character: fields.next().unwrap_or_default().into() })
+        }
+        "B" => {
+            let mut numbers = rest.split('\t').map(|field| field.parse::<f32>().ok().filter(|n| n.is_finite()));
+            let mut number = || numbers.next().flatten();
+            let rect = [number()?, number()?, number()?, number()?];
+            Some(Message::TextBlock(TextBlock { rect, pixels: number().filter(|pixels| *pixels >= 1.0)? as u32 }))
         }
         "C" if rest == "reply" => Some(Message::Command(Command::OpenReply)),
         "C" if rest == "settings" => Some(Message::Command(Command::OpenSettings)),
@@ -191,5 +214,8 @@ pub mod tests {
         assert_eq!(parse("C\tother"), None);
         assert_eq!(parse("R\t sure, I can heal "), Some(Message::Command(Command::Reply("sure, I can heal".into()))));
         assert_eq!(parse("R\t "), None);
+        assert_eq!(parse("B\t-704\t22\t123\t112\t1"), Some(Message::TextBlock(TextBlock { rect: [-704.0, 22.0, 123.0, 112.0], pixels: 1 })));
+        assert_eq!(parse("B\t-704\t22\t123\t112"), None);
+        assert_eq!(parse("B\t0\t22\t832"), None);
     }
 }

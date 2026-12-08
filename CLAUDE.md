@@ -6,9 +6,10 @@ WoW chat translation: a Lua addon (`addon/NaiMaSpeak`) draws Chinese chat lines 
 
 ## Layout
 
-- `addon/NaiMaSpeak/`: `Core.lua` (events, saved settings, slash commands), `Chat.lua` (which lines go to the overlay and how they are worded), `Strip.lua` (the pixel strip and its queue), `Layout.lua` (chat window positions, mouse wheel), `Tabs.lua` (the tab kept empty for the overlay, making one), `Buttons.lua` (in-game buttons, typed replies), `Minimap.lua` (the minimap button and its menu), `Options.lua` (options panel).
-- `companion/src/`: `strip.rs` (finds and decodes the strip), `protocol.rs` (what the addon's lines mean; the format is documented at its top), `worker.rs` (translation queue), `translate.rs` and `backends/` (prompts, slang, and the services: Claude, OpenAI-compatible, and in `free.rs` the two that need no account, Bing and Google), `app.rs` (the companion window, the overlay, the reply box), `theme.rs` and `fonts.rs` (look), `layout.rs` (placing the overlay on a chat tab), `focus.rs` (is WoW visible), `wheel.rs` (the mouse wheel over the overlay, on macOS), `markup.rs` (WoW color codes), `update.rs` (releases, replacing the addon and the companion), `config.rs`, `diag.rs` (log file).
-- The addon and the companion only meet in the strip's line format. Change both sides together.
+- `addon/NaiMaSpeak/`: `Core.lua` (events, saved settings, slash commands), `Chat.lua` (which lines go to the overlay and how they are worded), `Strip.lua` (the pixel strip and its queue), `Block.lua` (the text block: chat the game keeps from addons, drawn in the code font `Code.ttf` for the companion to read), `Layout.lua` (chat window positions, mouse wheel), `Tabs.lua` (the tab kept empty for the overlay, making one), `Buttons.lua` (in-game buttons, typed replies), `Minimap.lua` (the minimap button and its menu), `Options.lua` (options panel).
+- `companion/src/`: `strip.rs` (finds and decodes the strip), `block.rs` (reads the text block), `protocol.rs` (what the addon's lines mean; the format is documented at its top), `worker.rs` (translation queue), `translate.rs` and `backends/` (prompts, slang, and the services: Claude, OpenAI-compatible, and in `free.rs` the two that need no account, Bing and Google), `app.rs` (the companion window, the overlay, the reply box), `theme.rs` and `fonts.rs` (look), `layout.rs` (placing the overlay on a chat tab), `focus.rs` (is WoW visible), `wheel.rs` (the mouse wheel over the overlay, on macOS), `markup.rs` (WoW color codes), `update.rs` (releases, replacing the addon and the companion), `config.rs`, `diag.rs` (log file).
+- `tools/codefont.py` writes `addon/NaiMaSpeak/Code.ttf`; the glyph layout is described there and in `block.rs`.
+- The addon and the companion only meet in the strip's line format and the text block. Change both sides together.
 
 ## Commands
 
@@ -16,6 +17,7 @@ WoW chat translation: a Lua addon (`addon/NaiMaSpeak`) draws Chinese chat lines 
 - `cargo clippy --all-targets` in `companion/` — no warnings
 - `lua5.1 tests/addon_test.lua` from the repository root — the addon's logic against stand-ins for the game's functions. The addon cannot be run outside the game, so this and playing are the only checks it gets.
 - `cargo build --release --locked` in `companion/` — output: `target/release/nai-ma-speak`
+- `python3 tools/codefont.py addon/NaiMaSpeak/Code.ttf` — writes the code font again, after a change to its glyphs (needs fontTools)
 - `./macos-app.sh [folder]` in `companion/` — builds `Nai Ma Speak.app` (opens without a Terminal window) into the folder, default `target/release`
 
 Needs Rust 1.95 or newer.

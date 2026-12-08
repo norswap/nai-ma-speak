@@ -26,7 +26,25 @@ end
 
 local printed, said, opened, timers = {}, {}, {}, {}
 strlower, strtrim = string.lower, function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
-function CreateFrame() return Dummy() end
+-- The text block's frame and its text: the game has the font only once `fontLoaded` is
+-- set, and what the block is given to show is collected.
+local fontLoaded, blockShown = false, {}
+local blockText = Dummy()
+blockText.SetFont = function() return fontLoaded end
+-- The game loads a font only once a text on a shown frame has asked for it.
+local fontAsked
+local fontFrame = Dummy()
+fontFrame.CreateFontString = function()
+    local text = Dummy()
+    text.SetFont = function(_, file) fontAsked = file end
+    return text
+end
+blockText.SetText = function(_, text) blockShown[#blockShown + 1] = text end
+local blockFrame = Dummy()
+blockFrame.CreateFontString = function() return blockText end
+function CreateFrame(_, name)
+    return name == "NaiMaSpeakBlock" and blockFrame or name == "NaiMaSpeakFont" and fontFrame or Dummy()
+end
 UIParent = Dummy()
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, text) printed[#printed + 1] = text end }
 SlashCmdList = {}
@@ -35,6 +53,8 @@ local popup
 function StaticPopup_Show(which, _, _, data) popup = { dialog = StaticPopupDialogs[which], data = data } end
 C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end, NewTicker = function() return Dummy() end }
 function time() return 1700000000 end
+local clock = 0 -- seconds since the game started
+function GetTime() return clock end
 function GetPhysicalScreenSize() return 1920, 1080 end
 local fullscreen = false
 function GetCVarBool(name) return name ~= "gxMaximize" or fullscreen end
@@ -69,7 +89,7 @@ EventRegistry = {
 
 -- Load the addon as the game does, in the order of NaiMaSpeak.toc, and log in.
 local ns = {}
-for _, file in ipairs({ "Core.lua", "Strip.lua", "Chat.lua", "Layout.lua", "Tabs.lua", "Buttons.lua", "Minimap.lua", "Options.lua" }) do
+for _, file in ipairs({ "Core.lua", "Strip.lua", "Block.lua", "Chat.lua", "Layout.lua", "Tabs.lua", "Buttons.lua", "Minimap.lua", "Options.lua" }) do
     assert(loadfile(ADDON .. file))("NaiMaSpeak", ns)
 end
 ns.handlers.ADDON_LOADED("NaiMaSpeak")
@@ -293,6 +313,75 @@ Check("and the watch ends with nothing left to read", tick, nil)
 C_ChatInfo, Ambiguate = nil, function(name) return name end
 NaiMaSpeakDB.sourceWindow, ChatTypeGroup, ChatFrame2.messageTypeList = "", nil, {}
 C_Timer.NewTicker, numbered, frames = newTicker, false, {}
+
+-- The text block ---------------------------------------------------------------------------
+
+-- What the game keeps from addons leaves holes in a line, and the text block shows what
+-- goes in them under the line's number, once the game has loaded the code font: a start
+-- character ("// " below), the number in three characters, each stretch after a hole
+-- character (" / "), and an end character (" //").
+local HOLE = ns.HOLE
+-- The number those three characters stand for: each is 15 bits of it, from U+4E00 on.
+local function Long(short)
+    local number = 0
+    for a, b, c in short:gmatch("(.)(.)(.)") do
+        number = number * 32768 + (a:byte() - 224) * 4096 + (b:byte() - 128) * 64 + c:byte() - 128 - 0x4E00
+    end
+    return string.format("%.0f", number)
+end
+local function InBlock(numbered)
+    local shown = blockShown
+    blockShown = {}
+    local text = table.concat(shown, "\n"):gsub("\239\191\185(.........)", function(short) return "// " .. (numbered and Long(short) or "<number>") end)
+    return (text:gsub(HOLE, " / "):gsub("\239\191\187", " //"))
+end
+Check("without the font the text block is not used", ns.BlockState(),
+    "Text block: not in use: the game has not loaded the font; shown 0 times")
+Check("the font is asked for on a frame that is shown, without which the game does not load it", fontAsked,
+    "Interface\\AddOns\\NaiMaSpeak\\Code.ttf")
+fontLoaded = true
+ns.InitBlock()
+-- A community channel's message is a token only the game can turn into text.
+function ChatFrame_ResolvePrefixedChannelName(channel) return (channel:gsub("Community:%d+:%d+", "Guildies")) end
+local function Community(id)
+    filters.CHAT_MSG_COMMUNITIES_CHANNEL(nil, "CHAT_MSG_COMMUNITIES_CHANNEL", "|Kv12|k", "小明", "", "1. Community:5:1", "", "", 0, 8, "", 0, id, "guid-2")
+end
+Community(555600)
+Community(555600)
+Check("a community channel's line goes out with a hole for its message, and where the text block is", Frames(), {
+    "B | -2 | 20 | 132 | 112 | 1\n1 | [1. Guildies] [小明]:  | " .. HOLE .. " | ffffff | 小明",
+})
+Check("and the text block shows the token under the line's number", InBlock(), "// <number> / |Kv12|k //")
+-- A line hidden during a fight: its speaker and its text can be joined, not read.
+setmetatable(SECRET, { __concat = function(a, b) return (a == SECRET and "?" or a) .. (b == SECRET and "?" or b) end })
+Kept("CHAT_MSG_PARTY", 9100)
+Check("a line hidden during a fight has holes for its speaker and its text", Frames(), {
+    "1 | [Party] [" .. HOLE .. "]:  | " .. HOLE .. " | ffffff | " .. HOLE,
+})
+Check("which the text block shows", InBlock(), "// <number> / ? / ? //")
+-- A copied chat window's line, as the window words it.
+-- Where the block is was told with the first line; it is told again after a while.
+NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 5
+ChatFrame2:AddMessage("12:31 [8. Global] |HplayerCommunity:小明:57:1:17:15|h[小明]|h: |Kx37|k", 1, 1, 1)
+Community(555601)
+Check("a copied window's line has the hole where the window shows the token", Frames(), {
+    "B | -2 | 20 | 132 | 112 | 1\n1 | 12:31 [8. Global] [小明]:  | " .. HOLE .. " | ffffff | 小明",
+})
+Check("and the event's line is left to the window", InBlock(), "// <number> / |Kx37|k //")
+Check("a hole a player types is no hole", ns.Markup("a" .. HOLE .. "b"), "ab")
+NaiMaSpeakDB.sourceWindow = ""
+-- The strip shows its last lines again while nothing new waits, and with such a line the
+-- text block shows again what goes in its holes, for a companion that was not looking.
+numbered, ns.db.repeatLines = true, 1
+Community(555602)
+-- The strip shows the line, the text block takes it down, the strip repeats the line.
+for _ = 1, 3 do table.remove(timers, 1)() end
+local number = frames[#frames]:match("(%d+)$")
+Check("the text block shows a line again when the strip repeats it, under the line's number", InBlock(true),
+    "// " .. number .. " / |Kv12|k //\n// " .. number .. " / |Kv12|k //")
+numbered, ns.db.repeatLines = false, 0
+Frames()
+Check("the probe says how the text block fares", ns.BlockState(), "Text block: ready; shown 5 times")
 
 -- Markup helpers -----------------------------------------------------------------------
 

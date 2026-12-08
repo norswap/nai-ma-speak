@@ -8,6 +8,7 @@
 
 Core.lua
 Strip.lua
+Block.lua
 Chat.lua
 Layout.lua
 Tabs.lua

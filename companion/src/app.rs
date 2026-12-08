@@ -87,13 +87,15 @@ impl OverlayLine {
         let aside = Color32::from_gray(150);
         let speaker = self.line.speaker.as_str();
         let mut english = names.and_then(|names| names.get(speaker)).and_then(|english| english.as_deref());
-        let parts = self.line.prefix.iter().map(|span| (span, 1.0)).chain(body.iter().map(|span| (span, dim)));
-        for (span, brightness) in parts {
+        let prefix = self.line.prefix.iter().map(|span| (span, 1.0, markup::UNNAMED));
+        for (span, brightness, pending) in prefix.chain(body.iter().map(|span| (span, dim, markup::PENDING))) {
             let [r, g, b] = span.color.unwrap_or(self.line.color);
             let color = Color32::from_rgb(r, g, b).gamma_multiply(brightness);
+            // What the game keeps from the addon says so until it is read off the screen.
+            let text = markup::shown(&span.text, pending);
             // The first time the speaker's name comes up, its English goes right after it.
-            let name_ends = english.and_then(|_| span.text.find(speaker)).map(|at| at + speaker.len());
-            let (before, after) = span.text.split_at(name_ends.unwrap_or(span.text.len()));
+            let name_ends = english.and_then(|_| text.find(speaker)).map(|at| at + speaker.len());
+            let (before, after) = text.split_at(name_ends.unwrap_or(text.len()));
             job.append(before, 0.0, row_format(font.clone(), row, color));
             if let Some(english) = english.filter(|_| name_ends.is_some()) {
                 job.append(&format!(" ({english})"), 0.0, row_format(font.clone(), row, aside));
@@ -130,6 +132,9 @@ pub struct CompanionApp {
     /// The report on the Status tab was copied.
     report_copied: bool,
     strip_status: String,
+    /// What the text block's reader is doing, for the Status tab, and in full for the report.
+    block_status: String,
+    block_detail: String,
     passes: crate::diag::Passes,
     /// The overlay's lines changed since the backlog file was written, and when it was.
     backlog_changed: bool,
@@ -526,6 +531,8 @@ impl CompanionApp {
             test_result: String::new(),
             report_copied: false,
             strip_status: "Starting the pixel block reader".into(),
+            block_status: crate::strip::BLOCK_UNUSED.into(),
+            block_detail: crate::strip::BLOCK_UNUSED.into(),
             updates: Updates {
                 ui,
                 releases: Vec::new(),
@@ -746,6 +753,7 @@ impl CompanionApp {
                     }
                 }
                 UiEvent::Strip(text) => self.strip_status = text,
+                UiEvent::TextBlock { status, detail } => (self.block_status, self.block_detail) = (status, detail),
                 UiEvent::AddonVersion(version) => {
                     if self.addon_version.as_ref() != Some(&version) {
                         crate::diag::log(format!("addon in the game: {version:?}"));
@@ -1618,7 +1626,7 @@ impl CompanionApp {
             Backend::OpenAiCompatible => format!(", model {} at {}", draft.model, draft.api_base),
         };
         format!(
-            "System: {} {}\nCompanion: {}\nAddon in the game: {:?}\nAddon in {:?}: {:?}\nBackend: {}{model}\nTranslation: {}\nPixel block: {}\nChat windows: {:?}\nOverlay: on tab {:?}, hidden {}, game in view {:?}",
+            "System: {} {}\nCompanion: {}\nAddon in the game: {:?}\nAddon in {:?}: {:?}\nBackend: {}{model}\nTranslation: {}\nPixel block: {}\nText block: {}\nChat windows: {:?}\nOverlay: on tab {:?}, hidden {}, game in view {:?}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             env!("CARGO_PKG_VERSION"),
@@ -1628,6 +1636,7 @@ impl CompanionApp {
             draft.backend.short_label(),
             self.status,
             self.strip_status,
+            self.block_detail,
             self.chat_windows,
             draft.anchor_tab,
             self.overlay_hidden,
@@ -1645,6 +1654,8 @@ impl CompanionApp {
                 ui.label(RichText::new(format!("• {help}")).color(theme::GOLD));
             }
         }
+        ui.label(theme::label("Text block"));
+        ui.label(&self.block_status);
         ui.label(theme::label("AddOn"));
         ui.label(self.addon_files());
         self.addon_update(ui);

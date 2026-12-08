@@ -32,6 +32,53 @@ impl Span {
     }
 }
 
+/// Stands in a chat line for a stretch of text the game keeps from the addon. What goes
+/// there is read off the screen, from the addon's text block (see `block`).
+pub const HOLE: char = '\u{fffc}';
+
+/// What a hole shows as until what goes there is read: one in a line's text, and one where
+/// a name goes. Short, so that a line takes as many rows before as after.
+pub const PENDING: &str = "(translation pending)";
+pub const UNNAMED: &str = "…";
+
+/// A span's text as it is shown: a hole says `pending`.
+pub fn shown<'a>(text: &'a str, pending: &str) -> std::borrow::Cow<'a, str> {
+    if text.contains(HOLE) {
+        text.replace(HOLE, pending).into()
+    } else {
+        text.into()
+    }
+}
+
+impl ChatLine {
+    pub fn has_holes(&self) -> bool {
+        self.speaker.contains(HOLE) || self.prefix.iter().chain(&self.body).any(|span| span.text.contains(HOLE))
+    }
+
+    /// The line with its holes filled from `parts`, in order through prefix and body. A
+    /// speaker that is a hole is named by the first part, which the game gives with the
+    /// speaker's realm: the name is used without it. A hole with no part stays one, to be
+    /// filled later.
+    pub fn filled(&self, parts: &[String]) -> ChatLine {
+        let mut line = self.clone();
+        let named = self.speaker == HOLE.to_string();
+        let name = parts.first().filter(|_| named).map(|name| name.split('-').next().unwrap_or_default());
+        let mut parts = name.into_iter().chain(parts.iter().skip(named as usize).map(String::as_str));
+        for span in line.prefix.iter_mut().chain(&mut line.body) {
+            let mut from = 0;
+            while let Some(at) = span.text[from..].find(HOLE).map(|at| at + from) {
+                let Some(part) = parts.next() else { break };
+                span.text.replace_range(at..at + HOLE.len_utf8(), part);
+                from = at + part.len();
+            }
+        }
+        if let Some(name) = name {
+            line.speaker = name.to_string();
+        }
+        line
+    }
+}
+
 /// Reads "rrggbb".
 pub fn rgb(hex: &str) -> Option<Rgb> {
     if hex.len() != 6 || !hex.is_ascii() {
@@ -188,6 +235,40 @@ mod tests {
         assert_eq!(rgb("40ff40"), Some([0x40, 0xff, 0x40]));
         assert_eq!(rgb("40ff4"), None);
         assert_eq!(rgb("繁體"), None);
+    }
+
+    #[test]
+    fn holes_are_filled_in_order() {
+        let line = |prefix: &str, body: &str, speaker: &str| ChatLine {
+            speaker: speaker.into(),
+            color: [255; 3],
+            prefix: spans(prefix),
+            body: spans(body),
+            number: Some(7),
+        };
+        let parts = |parts: &[&str]| parts.iter().map(|part| part.to_string()).collect::<Vec<_>>();
+        // A line hidden during a fight: its speaker, given with the realm, and its text.
+        let hidden = line("[Party] [\u{fffc}]: ", "\u{fffc}", "\u{fffc}");
+        assert!(hidden.has_holes());
+        let filled = hidden.filled(&parts(&["Nors Darkraven-暗影之月", "副本缺補"]));
+        assert_eq!((plain(&filled.prefix).as_str(), plain(&filled.body).as_str()), ("[Party] [Nors Darkraven]: ", "副本缺補"));
+        assert_eq!((filled.speaker.as_str(), filled.has_holes()), ("Nors Darkraven", false));
+        // Until it is read it keeps its holes, which show as text that says so.
+        assert_eq!(hidden.filled(&[]), hidden);
+        assert_eq!(shown(&hidden.prefix[0].text, UNNAMED), "[Party] […]: ");
+        assert_eq!(shown(&hidden.body[0].text, PENDING), PENDING);
+        assert_eq!(shown("hi", PENDING), "hi");
+        // A hole typed into what fills one is not filled in its turn.
+        let filled = hidden.filled(&parts(&["Nors Darkraven", "a\u{fffc}b"]));
+        assert_eq!(plain(&filled.body), "a\u{fffc}b");
+        // A community channel's line: only the message is kept back. Parts with a dash
+        // are no names there, and parts too many are left over.
+        let community = line("[|cff33ff99小明|r]: ", "\u{fffc}", "小明");
+        let filled = community.filled(&parts(&["血色-1D", "more"]));
+        assert_eq!((plain(&filled.body).as_str(), filled.speaker.as_str()), ("血色-1D", "小明"));
+        assert_eq!(filled.prefix, community.prefix);
+        let whole = line("[Bob]: ", "hi", "Bob");
+        assert_eq!((whole.has_holes(), whole.filled(&parts(&["x"]))), (false, whole.clone()));
     }
 
     #[test]

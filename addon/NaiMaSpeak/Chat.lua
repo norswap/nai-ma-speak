@@ -42,6 +42,7 @@ end
 -- for a thing the game has not loaded yet: asking makes it load, and
 -- `unnamed` then tells SendChat to try the line again shortly.
 local unnamed = false
+local HOLE = ns.HOLE
 local OWN_NAME = {
     item = function(id)
         return C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id) or GetItemInfo and (GetItemInfo(id))
@@ -95,16 +96,22 @@ end
 
 -- A line as the overlay draws it: links become their text, icons go, and the
 -- color codes (|cAARRGGBB, |r, and |cnNAME: for unknown names) stay for the
--- companion to apply.
-local function Markup(text)
+-- companion to apply. Text the game draws but keeps from addons (a community
+-- channel's messages, Battle.net names) is a token here: each is added to `held`
+-- and leaves a hole for the text block to fill (see Block.lua), or, without
+-- `held`, the line says that something is hidden.
+local function Markup(text, held)
+    text = text:gsub(HOLE, "")
     text = text:gsub("|cn([^:|]*):", NamedColor)
     text = text:gsub("|H(%a+):(%d+)[^|]*|h(.-)|h", LinkText)
     text = text:gsub("|H.-|h(.-)|h", "%1")
     text = text:gsub("|T.-|t", "")
     text = text:gsub("|A.-|a", "")
-    -- Text the game draws but keeps from addons: a community channel's messages,
-    -- Battle.net names.
-    text = text:gsub("|K.-|k", "(hidden from addons)")
+    text = text:gsub("|K.-|k", function(token)
+        if not held then return "(hidden from addons)" end
+        held[#held + 1] = token
+        return HOLE
+    end)
     text = text:gsub("(%d+)(%D-)|4([^;]*);", Counted)
     text = text:gsub("|n", " ")
     -- Tabs and newlines separate fields and lines on the strip. Not "%c",
@@ -171,6 +178,9 @@ end
 -- to explain it word by word, or to explain the speaker's name. They go ahead
 -- of everything waiting, here and in the companion, and have no number. A
 -- body too long for the strip is cut, so the fields after it always arrive.
+-- Prefix and body may have holes, for what the game keeps from addons: the text
+-- block gives the companion what goes in them, in order, under the line's
+-- number. A speaker that is a hole is what goes in the first.
 local function Line(kind, prefix, body, color, speaker, number)
     local fields = { kind, prefix, body, color, speaker or "", number }
     local others = #table.concat(fields, "\t") - #body
@@ -199,7 +209,8 @@ end
 local NAME_TRIES = 5 -- how many times a line is built again for the names of its links
 
 -- Sends a line of the chat. `build` returns its kind (0 or 1), prefix, body,
--- color and speaker, or nothing for a line that is not sent. Where the game
+-- color and speaker, or nothing for a line that is not sent, and last what goes
+-- in the line's holes, which the text block shows. Where the game
 -- could not yet name a link, the line goes out with the sender's Chinese name
 -- for it, which the companion translates word for word. The game loads the
 -- name meanwhile, so the line is built again the next few times the strip
@@ -207,11 +218,18 @@ local NAME_TRIES = 5 -- how many times a line is built again for the names of it
 -- number in the earlier one's place.
 local function SendChat(build)
     unnamed = false
-    local kind, prefix, body, color, speaker = build()
+    local kind, prefix, body, color, speaker, held = build()
     if not kind then return end
     local own = NextNumber()
     local line = Line(kind, prefix, body, color, speaker, own)
     local tries = unnamed and NAME_TRIES or 0
+    -- An error here would stop the strip when it repeats the line.
+    local function ShowHeld()
+        if held and #held > 0 then pcall(ns.ShowInBlock, own, unpack(held)) end
+    end
+    -- The text block first: it is up only for a moment, and the companion has to be
+    -- told where it is.
+    ShowHeld()
     ns.SendToStrip(line)
     ns.RepeatOnStrip(function()
         if tries > 0 then
@@ -220,6 +238,7 @@ local function SendChat(build)
             if kind then line = Line(kind, prefix, body, color, speaker, own) end
             tries = unnamed and tries - 1 or 0
         end
+        ShowHeld()
         return line
     end)
 end
@@ -261,7 +280,7 @@ local AROUND_NAME = {
 local function LineColor(event, channelIndex)
     local kind = event:sub(10) -- after "CHAT_MSG_"
     local info = ChatTypeInfo and ChatTypeInfo[kind]
-    if kind == "CHANNEL" and ChatTypeInfo and type(channelIndex) == "number" then
+    if (kind == "CHANNEL" or kind == "COMMUNITIES_CHANNEL") and ChatTypeInfo and type(channelIndex) == "number" then
         info = ChatTypeInfo["CHANNEL" .. channelIndex] or info
     end
     if not info then return "ffffff", nil end
@@ -310,20 +329,37 @@ local function MirroredWindow()
     return ns.ChatWindowNamed(wanted)
 end
 
+local COMMUNITY = "CHAT_MSG_COMMUNITIES_CHANNEL"
+
+-- A community channel's name as the game shows it ("1. Guildies"); its event names
+-- it by numbers.
+local function CommunityName(channel)
+    local resolve = ChatFrame_ResolvePrefixedChannelName or (ChatFrameUtil and ChatFrameUtil.ResolvePrefixedChannelName)
+    local ok, name = pcall(resolve, channel)
+    return ok and type(name) == "string" and name or ""
+end
+
 -- A chat event's line for the overlay, worded as the game words it: its kind,
--- prefix, body, color and speaker, as SendChat's `build` returns them.
-local function Worded(event, msg, author, channel, channelIndex, guid)
+-- prefix, body, color, speaker and what goes in its holes, as SendChat's `build`
+-- returns them. With `hold`, what the game keeps back leaves holes; such a body may
+-- be Chinese, which the companion finds out.
+local function Worded(event, msg, author, channel, channelIndex, guid, hold)
     local name = type(author) == "string" and author ~= "" and Ambiguate(author, "short") or nil
     local color, info = LineColor(event, channelIndex)
     local around = AROUND_NAME[event]
     local prefix = ""
-    if event == "CHAT_MSG_CHANNEL" and name then
+    if (event == "CHAT_MSG_CHANNEL" or event == COMMUNITY) and name then
+        if event == COMMUNITY then channel = CommunityName(channel) end
         local label = type(channel) == "string" and channel ~= "" and ("[" .. channel .. "] ") or ""
         prefix = label .. "[" .. NameMarkup(name, guid, info) .. "]: "
     elseif around and name then
         prefix = around[1] .. NameMarkup(name, guid, info) .. around[2]
     end
-    return HasChinese(msg) and "1" or "0", Markup(prefix), Markup(msg), color, name
+    local held = hold and {} or nil
+    local body
+    prefix, body = Markup(prefix, held), Markup(msg, held)
+    local translate = HasChinese(msg) or body:find(HOLE, 1, true) ~= nil
+    return translate and "1" or "0", prefix, body, color, name, held
 end
 
 -- Chat the game keeps from addons for a time. During a boss fight, a Mythic+
@@ -331,8 +367,10 @@ end
 -- cannot be read, and the chat windows' filters are not run for it. The line's
 -- lineID is never kept back, and by it the game gives the text and the speaker
 -- once the restriction is over. So such a line takes its place in the overlay
--- at once, saying that it is hidden, and is sent again under the same number
--- when it can be read, to be translated in that place.
+-- at once, with holes for its speaker and its text that the text block fills
+-- (see Block.lua), or, where the text block cannot be used, saying that it is
+-- hidden. It is sent again under the same number when it can be read, worded as
+-- the game words it.
 local PLAYER_CHAT = {}
 for _, event in ipairs(CHAT_EVENTS) do PLAYER_CHAT[event] = true end
 local HIDDEN_FOR_NOW = "(hidden from addons for now; translated when the game allows it)"
@@ -381,8 +419,10 @@ local function Shows(window, event, zone, baseName)
     return false
 end
 
--- A hidden line that will not be read after all keeps its place, and says so.
+-- A hidden line that will not be read after all keeps its place, and says so,
+-- unless the text block has shown it: then the companion may have read it there.
 local function GiveUp(line)
+    if line.held then return end
     line.text = Line("0", line.label, HIDDEN, line.color, "", line.number)
     lost = lost + 1
     ns.SendToStrip(line.text)
@@ -400,6 +440,7 @@ local function Reveal()
             local kind, prefix, body, color, speaker = Worded(line.event, msg, author, line.channel, line.channelIndex, guid)
             if handled[line.lineID] ~= nil then handled[line.lineID] = kind == "1" and Plain(body) end
             line.text = Line(kind, prefix, body, color, speaker, line.number)
+            line.held = false
             readBack = readBack + 1
             ns.SendToStrip(line.text)
         elseif ChatHidden() then
@@ -427,28 +468,66 @@ local function TryReveal()
 end
 
 -- Gives a hidden line of player chat its place in the overlay, once. With a
--- chat window copied, only the lines that window shows.
-local function Hide(event, zone, channel, channelIndex, baseName, lineID)
+-- chat window copied, only the lines that window shows. `msg` and `author` are
+-- as the game gave them, unreadable.
+local function Hide(event, msg, author, zone, channel, channelIndex, baseName, lineID)
     if not PLAYER_CHAT[event] or type(lineID) ~= "number" or handled[lineID] ~= nil then return end
     local window = MirroredWindow()
     if window and not Shows(window, event, zone, baseName) then return end
     Remember(lineID, false)
-    local label = AROUND_NAME[event] and (AROUND_NAME[event][1]:gsub("%[$", "")) or ""
+    -- The wording before and after the speaker's name, and without one.
+    local before, after = unpack(AROUND_NAME[event] or { "[", "]: " })
+    local label = before:gsub("%[$", "")
     if event == "CHAT_MSG_CHANNEL" then
         label = type(channel) == "string" and channel ~= "" and ("[" .. channel .. "] ") or ""
+        before, after = label .. "[", "]: "
     end
     local line = { lineID = lineID, event = event, channel = channel, channelIndex = channelIndex,
         label = Markup(label), color = (LineColor(event, channelIndex)), number = NextNumber() }
-    if ChatHidden() ~= nil and C_ChatInfo.GetChatLineText then
+    local reveal = ChatHidden() ~= nil and C_ChatInfo.GetChatLineText ~= nil
+    local ok, shown = pcall(ns.ShowInBlock, line.number, author, msg)
+    line.held = ok and shown
+    if line.held then
+        line.text = Line("1", Markup(before) .. HOLE .. after, HOLE, line.color, HOLE, line.number)
+        ns.SendToStrip(line.text)
+    elseif reveal then
         line.text = Line("0", line.label, HIDDEN_FOR_NOW, line.color, "", line.number)
         ns.SendToStrip(line.text)
-        waiting[#waiting + 1] = line
-        if #waiting > KEEP then GiveUp(table.remove(waiting, 1)) end
-        watch = watch or C_Timer.NewTicker(HIDDEN_CHECK, TryReveal)
     else
         GiveUp(line)
     end
-    ns.RepeatOnStrip(function() return line.text end)
+    if reveal then
+        waiting[#waiting + 1] = line
+        if #waiting > KEEP then GiveUp(table.remove(waiting, 1)) end
+        watch = watch or C_Timer.NewTicker(HIDDEN_CHECK, TryReveal)
+    end
+    -- With the line, the text block shows again what goes in its holes, until it is read back.
+    ns.RepeatOnStrip(function()
+        if line.held then pcall(ns.ShowInBlock, line.number, author, msg) end
+        return line.text
+    end)
+end
+
+-- Whether the game gives a community channel's message another way than its chat
+-- event, which gives a token: asked while the event is handled, for /tr /probe.
+local communityContent = "no line seen yet"
+local function AskCommunityContent()
+    local ask = C_Club and C_Club.GetInfoFromLastCommunityChatLine
+    local ok, info = pcall(ask)
+    local content = ok and type(info) == "table" and info.content
+    if not ask then
+        communityContent = "cannot be asked for on this client"
+    elseif ns.IsSecret(content) then
+        communityContent = "kept from addons"
+    elseif type(content) ~= "string" then
+        communityContent = "not given"
+    else
+        communityContent = content:find("|K", 1, true) and "a token, as in the chat event" or "readable"
+    end
+end
+
+function ns.CommunityContent()
+    return "Community messages asked of C_Club: " .. communityContent
 end
 
 -- How hidden chat has fared, for /tr /probe.
@@ -463,47 +542,56 @@ end
 -- chat window is mirrored: then Mirror sends what that window shows, and the
 -- line is only remembered for it. Lines without Chinese are sent only with
 -- allLines on, so the overlay can show the whole conversation in order.
--- A line whose text or speaker the game keeps back goes to Hide. Returns the
--- line's lineID and whether its message has Chinese, for its links.
+-- A line whose text or speaker the game keeps back goes to Hide. A message that
+-- is a token (a community channel's) is sent with a hole for the text block to
+-- fill; while that cannot be used, a community channel's lines are not sent.
+-- Returns the line's lineID and whether its message has Chinese, for its links.
 -- Arguments follow the CHAT_MSG_* payload: the 4th is the channel's full
 -- name, the 7th its zone, the 8th its number, the 9th its name alone, the
 -- 11th the lineID, the 12th the sender's GUID.
 local function Capture(event, msg, author, _, channel, _, _, zone, channelIndex, baseName, _, lineID, guid)
+    if event == COMMUNITY then AskCommunityContent() end
     if ns.IsSecret(msg) or ns.IsSecret(author) or ns.IsSecret(guid) then
         -- An error here would come with every line said during the fight.
-        local ok, problem = pcall(Hide, event, Known(zone), Known(channel), Known(channelIndex), Known(baseName), Known(lineID))
+        local ok, problem = pcall(Hide, event, msg, author, Known(zone), Known(channel), Known(channelIndex), Known(baseName), Known(lineID))
         if not ok then hiddenProblem = tostring(problem) end
         return
     end
     if ns.IsSecret(channel) or ns.IsSecret(lineID) or ns.IsSecret(channelIndex) then return end
     if type(msg) ~= "string" then return end
-    if lineID ~= nil and handled[lineID] ~= nil then return lineID, handled[lineID] ~= false end
+    if lineID ~= nil and handled[lineID] ~= nil then return lineID, handled[lineID] and HasChinese(handled[lineID]) or false end
     local chinese = HasChinese(msg)
-    if lineID ~= nil then Remember(lineID, chinese and Plain(Markup(msg))) end
-    if MirroredWindow() or not (chinese or ns.db.allLines) then return lineID, chinese end
+    local hold = ns.BlockReady() and msg:find("|K", 1, true) ~= nil
+    if lineID ~= nil then Remember(lineID, (chinese or hold) and Plain(Markup(msg, hold and {} or nil))) end
+    if event == COMMUNITY and not hold then return lineID, chinese end
+    if MirroredWindow() or not (chinese or hold or ns.db.allLines) then return lineID, chinese end
 
-    SendChat(function() return Worded(event, msg, author, channel, channelIndex, guid) end)
+    SendChat(function() return Worded(event, msg, author, channel, channelIndex, guid, hold) end)
     return lineID, chinese
 end
 
 -- Breaks a line, as a chat window words it, into the part before the message
 -- and the message, both as markup, and finds the speaker's name as shown.
 -- Without Chinese in the message there is nothing to translate: then the
--- first part is nil and the second the whole line.
-local function Split(text)
+-- first part is nil and the second the whole line. With `hold`, what the game
+-- keeps back leaves holes, and a message with one may be Chinese; what goes in
+-- the holes is returned last.
+local function Split(text, hold)
     -- The speaker's link holds the name as shown, and the lineID of the
     -- message Capture remembered. The overlay has no use for our own links.
     local lineID, shown = text:match("|Hplayer:[^:|]*:(%d+)[^|]*|h(.-)|h")
     -- A community channel's link has no lineID.
     shown = shown or text:match("|HplayerCommunity:[^|]*|h(.-)|h")
     local speaker = shown and Plain(Markup(shown)):gsub("^%[(.*)%]$", "%1") or ""
+    if shown and shown:find("|K", 1, true) then speaker = "" end
     local message = lineID and handled[tonumber(lineID)]
     text = text:gsub(" *|Haddon:" .. addonName .. ":%a:%d+|h.-|h", "")
 
-    local markup = Markup(text)
+    local held = hold and {} or nil
+    local markup = Markup(text, held)
     local plain = Plain(markup)
     local prefix, body = "", markup
-    if HasChinese(plain) then
+    if HasChinese(plain) or plain:find(HOLE, 1, true) then
         -- The message starts where its remembered text is found, or failing
         -- that (icons, other addons' edits, a line long past) after the first ": ".
         local at = message and plain:find(message, 1, true)
@@ -517,16 +605,16 @@ local function Split(text)
         end
     end
     -- Without Chinese in the body, only the speaker's name is Chinese, or nothing is.
-    if HasChinese(Plain(body)) then return prefix, body, speaker end
-    return nil, markup, speaker
+    if HasChinese(Plain(body)) or body:find(HOLE, 1, true) then return prefix, body, speaker, held end
+    return nil, markup, speaker, held
 end
 
 -- Sends a line as a chat window shows it.
 local function SendShown(text, r, g, b)
     SendChat(function()
-        local prefix, body, speaker = Split(text)
-        if prefix then return "1", prefix, body, ns.Hex(r, g, b), speaker end
-        if ns.db.allLines then return "0", "", body, ns.Hex(r, g, b), speaker end
+        local prefix, body, speaker, held = Split(text, ns.BlockReady())
+        if prefix then return "1", prefix, body, ns.Hex(r, g, b), speaker, held end
+        if ns.db.allLines then return "0", "", body, ns.Hex(r, g, b), speaker, held end
     end)
 end
 
@@ -653,7 +741,8 @@ end
 
 -- A community channel's line: the game keeps its message from addons, so only
 -- the speaker's name can be asked about. The 11th argument is the lineID.
-local function CommunityFilter(_, _, msg, author, ...)
+local function CommunityFilter(_, event, msg, author, ...)
+    Capture(event, msg, author, ...)
     local lineID = select(9, ...)
     if ns.IsSecret(msg) or ns.IsSecret(author) or ns.IsSecret(lineID) then return false end
     if not ns.db.showLinks or type(msg) ~= "string" or type(lineID) ~= "number" then return false end
@@ -685,6 +774,7 @@ function ns.InitChat()
     for _, event in ipairs(INFO_EVENTS) do
         ns.On(event, function(...) Capture(event, ...) end)
     end
+    ns.On(COMMUNITY, function(...) Capture(COMMUNITY, ...) end)
 
     -- Every chat window is hooked once; Mirror acts only on the chosen one.
     local hooked = 0

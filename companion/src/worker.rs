@@ -66,6 +66,9 @@ pub enum UiEvent {
     Updated { version: crate::update::Version, companion: bool, result: Result<(), String> },
     /// Pixel strip state: searching, or where it was found.
     Strip(String),
+    /// What the text block's reader is doing, in short for the Status tab and in full
+    /// for the report.
+    TextBlock { status: String, detail: String },
     /// Whether WoW has focus; None when the focused window cannot be read.
     WowView(crate::focus::WowView),
     Status(String),
@@ -130,7 +133,8 @@ pub fn chat_line(id: u64, mut line: ChatLine, handling: Handling) -> (UiEvent, O
         _ => {}
     }
     let text = crate::markup::plain(&line.body).trim().to_string();
-    if handling == Handling::Show || !crate::text::has_chinese(&text) {
+    // A line with holes waits for what goes in them, and comes again whole.
+    if handling == Handling::Show || line.has_holes() || !crate::text::has_chinese(&text) {
         return (UiEvent::Line { id, line, awaiting: None }, None);
     }
     let (awaiting, job) = match handling {
