@@ -398,6 +398,8 @@ const SAVE_AFTER: Duration = Duration::from_millis(500);
 const COPIED_SHOWN: Duration = Duration::from_secs(6);
 /// How far above the chat window the reply box opens, past the tab row.
 const REPLY_BOX_TITLE: &str = "Nai Ma Speak reply";
+/// The overlay's window is found among the windows on screen by this.
+pub const OVERLAY_TITLE: &str = "Nai Ma Speak overlay";
 const REPLY_BOX_GAP: f32 = 34.0;
 
 /// Draws a window of its own, as `show_viewport_immediate` does, and says whether it did.
@@ -1185,7 +1187,7 @@ impl CompanionApp {
             raise = Some(Prompt::Install);
         }
         // In front: on screen with no ordinary window before it.
-        let in_front = matches!(&self.wow_view, WowView::Shown { covers } if covers.is_empty());
+        let in_front = matches!(&self.wow_view, WowView::Shown { covers, .. } if covers.is_empty());
         // Without the permission macOS is asking for it, and must not be covered.
         if in_front && looking && crate::permission::granted() {
             let since = *self.without_strip.get_or_insert_with(Instant::now);
@@ -2107,7 +2109,13 @@ impl CompanionApp {
             Some(window) => Some(window.rect),
             None => self.overlay_rect.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
         };
-        let covered = locked && self.draft.hide_when_unfocused && !self.wow_view.shows_overlay(area);
+        // While this window has the keyboard the overlay goes under it, and needs no hiding
+        // from it; only the game still has to be on screen. Unlocked it stays in reach.
+        let under_window = locked && ctx.input(|i| i.viewport().focused) == Some(true);
+        #[cfg(target_os = "macos")]
+        crate::focus::stack_overlay(under_window);
+        let seen = self.wow_view.shows_overlay(area.filter(|_| !under_window));
+        let covered = locked && self.draft.hide_when_unfocused && !seen;
         // Until the addon has reported the chat windows, which takes a few seconds after
         // the companion starts, an overlay meant for a chat tab has no place yet; it is
         // not shown where it was last put by hand meanwhile.
@@ -2130,7 +2138,7 @@ impl CompanionApp {
         }
         let on_screen = area.filter(|_| locked && !hidden);
         let builder = ViewportBuilder::default()
-            .with_title("Nai Ma Speak overlay")
+            .with_title(OVERLAY_TITLE)
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top()

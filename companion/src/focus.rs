@@ -26,8 +26,10 @@ pub enum WowView {
     Unknown,
     /// WoW is not on screen: closed, minimized, hidden or on another desktop.
     Hidden,
-    /// WoW is on screen, with these ordinary windows in front of it.
-    Shown { covers: Vec<Rect> },
+    /// WoW is on screen, with these ordinary windows in front of it. `stacked` when the
+    /// overlay is an ordinary window among them (see `stack_overlay`): it then lies under
+    /// what covers it, as any window does.
+    Shown { covers: Vec<Rect>, stacked: bool },
 }
 
 impl WowView {
@@ -39,7 +41,8 @@ impl WowView {
         match self {
             WowView::Unknown => true,
             WowView::Hidden => false,
-            WowView::Shown { covers } => match overlay {
+            WowView::Shown { stacked: true, .. } => true,
+            WowView::Shown { covers, .. } => match overlay {
                 Some(overlay) => !covers.iter().any(|cover| overlap(*cover, overlay)),
                 None => true,
             },
@@ -73,6 +76,33 @@ pub fn app_is_active() -> Option<bool> {
     None
 }
 
+/// Puts the overlay right under the companion's own window while that one has the
+/// keyboard, so the window lies over the overlay and not the other way round. The rest
+/// of the time the overlay floats over every ordinary window, the game's first. Under
+/// the window it is an ordinary window itself, which the game's would cover: but that
+/// one cannot come forward without taking the keyboard, and the overlay then floats
+/// again. Main thread only.
+#[cfg(target_os = "macos")]
+pub fn stack_overlay(under_key_window: bool) {
+    use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowOrderingMode};
+    let Some(main_thread) = objc2::MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(main_thread);
+    let Some(overlay) = app.windows().iter().find(|window| window.title().to_string() == crate::app::OVERLAY_TITLE)
+    else {
+        return;
+    };
+    let key = app.keyWindow().filter(|_| under_key_window);
+    let level = if key.is_some() { NSNormalWindowLevel } else { NSFloatingWindowLevel };
+    if overlay.level() == level {
+        return;
+    }
+    // A window comes into a level in front of all that are there.
+    overlay.setLevel(level);
+    if let Some(key) = key {
+        overlay.orderWindow_relativeTo(NSWindowOrderingMode::Below, key.windowNumber());
+    }
+}
+
 /// Whether the point lies in the rectangle.
 pub fn holds([left, top, width, height]: Rect, (x, y): (f32, f32)) -> bool {
     x >= left && x < left + width && y >= top && y < top + height
@@ -98,10 +128,12 @@ pub fn is_wow(title: &str, app: &str) -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn view(front_to_back: &[Window]) -> WowView {
     let mut covers = Vec::new();
+    let mut stacked = false;
     for window in front_to_back.iter().filter(|w| w.layer == 0 && w.rect[2] > 0.0 && w.rect[3] > 0.0) {
         if is_wow(&window.title, &window.app) {
-            return WowView::Shown { covers };
+            return WowView::Shown { covers, stacked };
         }
+        stacked |= window.title == crate::app::OVERLAY_TITLE;
         covers.push(window.rect);
     }
     WowView::Hidden
@@ -180,7 +212,7 @@ fn wow_view() -> WowView {
     });
     match focused {
         None => WowView::Unknown,
-        Some(true) => WowView::Shown { covers: Vec::new() },
+        Some(true) => WowView::Shown { covers: Vec::new(), stacked: false },
         Some(false) => WowView::Hidden,
     }
 }
@@ -207,6 +239,22 @@ mod tests {
 
     fn window(app: &str, layer: i32, rect: Rect) -> Window {
         Window { app: app.into(), title: String::new(), layer, rect }
+    }
+
+    #[test]
+    fn overlay_stacked_as_an_ordinary_window_shows_under_what_covers_it() {
+        let overlay = Some([100.0, 600.0, 500.0, 250.0]);
+        let wow = window("Wow", 0, [0.0, 30.0, 1920.0, 1050.0]);
+        let own_window = window("Nai Ma Speak", 0, [300.0, 500.0, 600.0, 500.0]);
+        let stacked = Window { title: crate::app::OVERLAY_TITLE.into(), ..window("Nai Ma Speak", 0, [100.0, 600.0, 500.0, 250.0]) };
+        let floating = Window { layer: 3, ..stacked.clone() };
+        // Under the companion's own window, which has the keyboard.
+        assert!(view(&[own_window.clone(), stacked.clone(), wow.clone()]).shows_overlay(overlay));
+        // The game just came forward: the overlay is about to float again.
+        assert!(view(&[wow.clone(), own_window.clone(), stacked.clone()]).shows_overlay(overlay));
+        // Floating, with the window before the game but without the keyboard.
+        assert!(!view(&[floating.clone(), own_window.clone(), wow.clone()]).shows_overlay(overlay));
+        assert!(!view(&[own_window, stacked]).shows_overlay(overlay));
     }
 
     #[test]
