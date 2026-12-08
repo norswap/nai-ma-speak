@@ -42,9 +42,33 @@ end
 blockText.SetText = function(_, text) blockShown[#blockShown + 1] = text end
 local blockFrame = Dummy()
 blockFrame.CreateFontString = function() return blockText end
-function CreateFrame(_, name)
-    return name == "NaiMaSpeakBlock" and blockFrame or name == "NaiMaSpeakFont" and fontFrame or Dummy()
+-- The links panel's list: what it is given to show is collected, and its scripts kept.
+local panel = Dummy()
+panel.lines, panel.scripts = {}, {}
+panel.AddMessage = function(self, text) self.lines[#self.lines + 1] = text end
+panel.Clear = function(self) self.lines = {} end
+panel.SetScript = function(self, name, fn) self.scripts[name] = fn end
+panel.GetScrollOffset = function() return 0 end
+-- The links panel itself, which says where it is and is told where to be, and the
+-- corner it is resized by, a button of the list's.
+local linksFrame = Dummy()
+linksFrame.GetLeft, linksFrame.GetTop = function() return 300 end, function() return 400 end
+linksFrame.GetWidth, linksFrame.GetHeight = function() return 250 end, function() return 120 end
+linksFrame.SetPoint = function(self, ...) self.at = { ... } end
+linksFrame.SetSize = function(self, ...) self.size = { ... } end
+local corner = Dummy()
+corner.scripts = {}
+corner.SetScript = function(self, name, fn) self.scripts[name] = fn end
+corner.SetShown = function(self, shown) self.shown = shown end
+function CreateFrame(kind, name, parent, template)
+    -- The game's own frame for text with links is not stood in for: the addon then
+    -- takes the clicks itself.
+    if template == "InlineHyperlinkFrameTemplate" then error("no such template") end
+    return name == "NaiMaSpeakBlock" and blockFrame or name == "NaiMaSpeakFont" and fontFrame or name == "NaiMaSpeakLinks" and linksFrame
+        or kind == "ScrollingMessageFrame" and panel or parent == panel and corner or Dummy()
 end
+local followed = {}
+function SetItemRef(link, _, button) followed[#followed + 1] = link .. " " .. button end
 UIParent = Dummy()
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, text) printed[#printed + 1] = text end }
 SlashCmdList = {}
@@ -89,7 +113,7 @@ EventRegistry = {
 
 -- Load the addon as the game does, in the order of NaiMaSpeak.toc, and log in.
 local ns = {}
-for _, file in ipairs({ "Core.lua", "Strip.lua", "Block.lua", "Chat.lua", "Layout.lua", "Tabs.lua", "Buttons.lua", "Minimap.lua", "Options.lua" }) do
+for _, file in ipairs({ "Core.lua", "Strip.lua", "Block.lua", "Chat.lua", "Layout.lua", "Tabs.lua", "Buttons.lua", "Links.lua", "Minimap.lua", "Options.lua" }) do
     assert(loadfile(ADDON .. file))("NaiMaSpeak", ns)
 end
 ns.handlers.ADDON_LOADED("NaiMaSpeak")
@@ -691,6 +715,63 @@ Check("all of them, the one without Chinese too", select(2, demo:gsub("[^\n]+", 
 Check("and are added to the chat window with their links", printed[1]:match("|Haddon.*$"),
     "|Haddon:NaiMaSpeak:T:1073741825|h|cff66ccff[T]|r|h|Haddon:NaiMaSpeak:E:1073741825|h|cff66ccff[?]|r|h"
         .. "|Haddon:NaiMaSpeak:N:1073741825|h|cff66ccff[?N]|r|h")
+
+-- The links panel ------------------------------------------------------------------------
+
+-- The overlay cannot be clicked, so the players and the links of the chat sent to it
+-- are listed in a panel of the game's own, the latest last.
+local function Listed(count)
+    local last = {}
+    for i = math.max(#panel.lines - count + 1, 1), #panel.lines do last[#last + 1] = panel.lines[i] end
+    return last
+end
+NaiMaSpeakDB.sourceWindow = ""
+local cloth, badges = "|cffffffff|Hitem:4338::::::::60:::::|h[魔紋布]|h|r", "|cffffff00|Hquest:681:37|h[[37] 激流堡符印]|h|r"
+Chat("CHAT_MSG_SAY", "收 " .. cloth .. " 和 " .. badges)
+Check("the links of a chat line are listed in their colors", Listed(2), { cloth, badges })
+local again = cloth:gsub(":60:", ":70:")
+local said = Chat("CHAT_MSG_SAY", again .. " |Haddon:NaiMaSpeak:T:5|h[T]|h |Hchannel:channel:2|h[2. Trade]|h")
+Check("a thing linked again is listed once, where it last came up; the addon's links and channels are not listed",
+    Listed(2), { badges, again })
+NaiMaSpeakDB.linksTab = "names"
+ns.PlaceLinks()
+local bob = "|Hplayer:Bob:" .. said .. ":SAY|h[|cff3fc7ebBob|r]|h"
+Check("the speaker is on the other tab, as the link the game makes of a name, in the color the name had in an earlier line", Listed(1), bob)
+panel.scripts.OnHyperlinkClick(panel, "player:Bob:7:SAY", "[Bob]", "LeftButton")
+Check("without the game's own frame for links, a clicked link is handed to the game", { followed[1], ns.linksSource },
+    { "player:Bob:7:SAY LeftButton", "shown, clicks taken by the addon, unlocked, Edit Mode: none (no Edit Mode on this client)" })
+corner.scripts.OnMouseUp()
+Check("a panel let go of stays where it is and as large, and its corner shows",
+    { NaiMaSpeakDB.linksAt.left, NaiMaSpeakDB.linksAt.top, linksFrame.size[1], linksFrame.size[2], linksFrame.at[4], linksFrame.at[5], tostring(corner.shown) },
+    { 300, 400, 250, 120, 300, 400, "true" })
+NaiMaSpeakDB.linksLocked = true
+ns.PlaceLinks()
+Check("locked in the options, it has no corner to resize it by", { tostring(corner.shown), ns.linksSource:match("(%a+), Edit Mode") }, { "false", "locked" })
+NaiMaSpeakDB.linksLocked = false
+-- A copied chat window's lines hold the game's own links.
+NaiMaSpeakDB.sourceWindow = "Pick"
+local ann = "|Hplayer:Ann:9:SAY|h[|cff3fc7ebAnn|r]|h"
+ChatFrame2:AddMessage("12:40 " .. ann .. " says: 賣 " .. cloth, 1, 1, 1)
+Check("a copied window's line gives the speaker's link", Listed(1), ann)
+-- The answer to /who names the player in another kind of link than a community channel's, and in no color.
+local cid = "|HplayerCommunity:Cid:57:1:17:15|h[|cffc69b6dCid|r]|h"
+ChatFrame2:AddMessage("|Hplayer:Cid|h[Cid]|h: Level 60 Orc Warrior - Orgrimmar", 1, 1, 0)
+ChatFrame2:AddMessage("12:41 " .. cid .. ": hi", 1, 1, 1)
+ChatFrame2:AddMessage("|Hplayer:Ann|h[Ann]|h: Level 60 Orc Mage - Orgrimmar", 1, 1, 0)
+Check("a player is listed once whatever the kind of link, where they last came up, and in the color they came up in",
+    Listed(3), { bob, cid, "|Hplayer:Ann|h[|cff3fc7ebAnn|r]|h" })
+ns.handlers.PLAYER_ENTERING_WORLD(false, true)
+Check("the tab last opened is kept through a reload", NaiMaSpeakDB.linksTab, "names")
+NaiMaSpeakDB.sourceWindow = ""
+ns.handlers.PLAYER_ENTERING_WORLD(true, false)
+Check("a login starts on the tab of links, with those of the copied window's message", { NaiMaSpeakDB.linksTab, Listed(1)[1] }, { "links", cloth })
+ns.NoteLinks(SECRET)
+printed = {}
+SlashCmdList.NAIMASPEAK("/links")
+Check("/tr /links hides the panel", { ns.linksSource:match("^%a+"), printed[1]:match("The links panel.*") }, { "hidden", "The links panel is hidden." })
+SlashCmdList.NAIMASPEAK("/links")
+Check("and shows it again", ns.linksSource:match("^%a+"), "shown")
+Frames()
 
 -- The old addon, named Translate ---------------------------------------------------------------
 

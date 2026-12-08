@@ -13,5 +13,6 @@ Chat.lua
 Layout.lua
 Tabs.lua
 Buttons.lua
+Links.lua
 Minimap.lua
 Options.lua

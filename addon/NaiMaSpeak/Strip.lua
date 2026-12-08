@@ -130,40 +130,6 @@ function ns.PlaceStrip()
     frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", left, -top)
 end
 
--- While the game's Edit Mode is open the strip is outlined and can be dragged; where
--- it is dropped becomes its place. `edit` is the game's EditModeManagerFrame.
-local function MoveInEditMode(edit)
-    local outline = frame:CreateTexture(nil, "BACKGROUND")
-    outline:SetPoint("TOPLEFT", -3, 3)
-    outline:SetPoint("BOTTOMRIGHT", 3, -3)
-    outline:SetColorTexture(0.4, 0.8, 1, 1)
-    frame:SetMovable(true)
-    frame:SetClampedToScreen(true)
-    frame:RegisterForDrag("LeftButton")
-    frame:SetScript("OnDragStart", frame.StartMoving)
-    frame:SetScript("OnDragStop", function()
-        frame:StopMovingOrSizing()
-        local _, height = GetPhysicalScreenSize()
-        -- The frame's scale makes its units physical pixels, counted from the bottom.
-        ns.KeepStripAt(frame:GetLeft(), height - frame:GetTop())
-        ns.PlaceStrip()
-    end)
-    frame:SetScript("OnEnter", function()
-        GameTooltip:SetOwner(frame, "ANCHOR_CURSOR")
-        GameTooltip:SetText("Nai Ma Speak pixel block")
-        GameTooltip:AddLine("Drag to move it. The companion app finds it again within seconds.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    frame:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    local function Editing(on)
-        outline:SetShown(on)
-        frame:EnableMouse(on)
-    end
-    edit:HookScript("OnShow", function() Editing(true) end)
-    edit:HookScript("OnHide", function() Editing(false) end)
-    Editing(edit:IsShown() == true)
-end
-
 local function Build()
     frame = CreateFrame("Frame", "NaiMaSpeakStrip", UIParent)
     frame:SetIgnoreParentScale(true)
@@ -178,12 +144,14 @@ local function Build()
     end
     for color = 0, COLS - 1 do ns.PaintBlock(COLS * ROWS + color + 1, color) end
     ns.PlaceStrip()
-    if EditModeManagerFrame and EditModeManagerFrame.HookScript then
-        local ok, problem = pcall(MoveInEditMode, EditModeManagerFrame)
-        ns.stripMoveSource = ok and "Edit Mode" or "failed: " .. tostring(problem)
-    else
-        ns.stripMoveSource = "none (no Edit Mode on this client)"
-    end
+    -- Where it is dropped in Edit Mode becomes its place.
+    ns.stripMoveSource = ns.MoveInEditMode(frame, "Nai Ma Speak pixel block",
+        "Drag to move it. The companion app finds it again within seconds.", function()
+            local _, height = GetPhysicalScreenSize()
+            -- The frame's scale makes its units physical pixels, counted from the bottom.
+            ns.KeepStripAt(frame:GetLeft(), height - frame:GetTop())
+            ns.PlaceStrip()
+        end)
 end
 
 -- The strip is drawn at half brightness, always. With the game's HDR output on, a

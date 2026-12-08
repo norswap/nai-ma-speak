@@ -1,6 +1,6 @@
 local _, ns = ...
 
--- The Translate and Options buttons on the chat window, and replies typed as
+-- The Translate, Options and Links buttons on the chat window, and replies typed as
 -- "/tr /g hello". The addon cannot reach the companion except through the
 -- pixel strip, so what is asked of it is sent as a strip line:
 --   "C\treply"      the Translate button: open or close the box for typing a reply
@@ -65,6 +65,7 @@ local function Build()
     bar:SetFrameStrata("MEDIUM")
     MakeButton("Translate", 72, function() ns.SendCommand("reply") end)
     MakeButton("Options", 58, ns.OptionsMenu)
+    MakeButton("Links", 44, function() ns.ToggleLinks() end)
 end
 
 -- Lays the buttons out side by side, or one above the other with their text turned a

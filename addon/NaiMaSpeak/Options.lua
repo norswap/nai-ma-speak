@@ -33,9 +33,10 @@ end
 local function Build()
     local category, layout = Settings.RegisterVerticalLayoutCategory("Nai Ma Speak")
 
-    local function Checkbox(key, label, tooltip)
+    -- `default` is what the game's Defaults button sets: on, unless given as false.
+    local function Checkbox(key, label, tooltip, default)
         local setting = Settings.RegisterAddOnSetting(category, "NaiMaSpeak_" .. key, key, ns.db,
-            Settings.VarType.Boolean, label, true)
+            Settings.VarType.Boolean, label, default ~= false)
         Settings.CreateCheckbox(category, setting, tooltip)
         return setting
     end
@@ -101,8 +102,9 @@ local function Build()
         container:Add("bottom", "Beside the chat window, bottom right")
         container:Add("hidden", "Hidden")
         return container:GetData()
-    end, "Where the two buttons sit on the main chat window. Translate opens and closes the box for typing a reply; "
-        .. "Options opens a menu with these options and the companion app's window.")
+    end, "Where the three buttons sit on the main chat window. Translate opens and closes the box for typing a reply; "
+        .. "Options opens a menu with these options and the companion app's window; "
+        .. "Links shows and hides the links panel.")
     Settings.SetOnValueChangedCallback("NaiMaSpeak_buttons", function() ns.PlaceButtons() end, ns)
 
     local strip = Settings.RegisterAddOnSetting(category, "NaiMaSpeak_stripPosition", "stripPosition", ns.db,
@@ -124,6 +126,21 @@ local function Build()
     Checkbox("minimap", "Minimap button",
         "A button on the minimap that opens these options or the companion app's window. Drag it to move it round the minimap.")
     Settings.SetOnValueChangedCallback("NaiMaSpeak_minimap", function() ns.PlaceMinimapButton() end, ns)
+
+    if CreateSettingsButtonInitializer then
+        layout:AddInitializer(CreateSettingsButtonInitializer("Links panel", "Show links panel", function()
+            ns.db.linksShown = true
+            ns.PlaceLinks()
+        end, "A small panel beside the chat window that lists the players and the links (items, quests, spells and the like) "
+            .. "of the chat sent to the overlay, the latest at the bottom. The overlay cannot be clicked; here a link does "
+            .. "what it does in a chat window: a click shows the item or starts a whisper, a shift-click puts the link "
+            .. "or the name in the chat box. Drag the panel by its top row, and its bottom right corner to resize it. "
+            .. "Its [x] hides it, and so do the Links button on the chat window and /tr /links, which also show it.", true))
+    end
+    Checkbox("linksLocked", "Lock the links panel",
+        "Keep the links panel where it is and as large as it is. It can still be moved and resized "
+        .. "while the game's Edit Mode is open (Game Menu, Edit Mode).", false)
+    Settings.SetOnValueChangedCallback("NaiMaSpeak_linksLocked", function() ns.PlaceLinks() end, ns)
 
     Checkbox("allLines", "Include lines without Chinese",
         "Also send lines without Chinese. The overlay shows them untranslated, in order with the translated ones.")

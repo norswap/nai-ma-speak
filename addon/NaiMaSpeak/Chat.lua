@@ -373,6 +373,16 @@ end
 -- the game words it.
 local PLAYER_CHAT = {}
 for _, event in ipairs(CHAT_EVENTS) do PLAYER_CHAT[event] = true end
+
+-- A line of player chat as a chat window writes it, for the links panel: the speaker's
+-- name as the link the game makes of it, then the message with its links.
+local function WithLinks(event, msg, author, lineID, guid, channelIndex)
+    if not PLAYER_CHAT[event] or type(author) ~= "string" or author == "" then return msg end
+    local _, info = LineColor(event, channelIndex)
+    local name = NameMarkup(Ambiguate(author, "short"), guid, info)
+    return "|Hplayer:" .. author .. ":" .. tostring(lineID) .. ":" .. event:sub(10) .. "|h[" .. name .. "]|h " .. msg
+end
+
 local HIDDEN_FOR_NOW = "(hidden from addons for now; translated when the game allows it)"
 local HIDDEN = "(hidden from addons)"
 local HIDDEN_CHECK = 2 -- seconds between tries to read the waiting lines
@@ -438,6 +448,7 @@ local function Reveal()
             local author = OfLine(C_ChatInfo.GetChatLineSenderName, line.lineID)
             local guid = OfLine(C_ChatInfo.GetChatLineSenderGUID, line.lineID)
             local kind, prefix, body, color, speaker = Worded(line.event, msg, author, line.channel, line.channelIndex, guid)
+            ns.NoteLinks(WithLinks(line.event, msg, author, line.lineID, guid, line.channelIndex))
             if handled[line.lineID] ~= nil then handled[line.lineID] = kind == "1" and Plain(body) end
             line.text = Line(kind, prefix, body, color, speaker, line.number)
             line.held = false
@@ -566,6 +577,7 @@ local function Capture(event, msg, author, _, channel, _, _, zone, channelIndex,
     if event == COMMUNITY and not hold then return lineID, chinese end
     if MirroredWindow() or not (chinese or hold or ns.db.allLines) then return lineID, chinese end
 
+    ns.NoteLinks(WithLinks(event, msg, author, lineID, guid, channelIndex))
     SendChat(function() return Worded(event, msg, author, channel, channelIndex, guid, hold) end)
     return lineID, chinese
 end
@@ -622,6 +634,7 @@ local function Mirror(frame, text, r, g, b)
     if not ns.db or frame ~= MirroredWindow() then return end
     if ns.IsSecret(text) or ns.IsSecret(r) or ns.IsSecret(g) or ns.IsSecret(b) then return end
     if type(text) ~= "string" then return end
+    ns.NoteLinks(text)
     SendShown(text, r, g, b)
 end
 

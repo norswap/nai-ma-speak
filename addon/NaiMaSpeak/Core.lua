@@ -30,11 +30,53 @@ local DEFAULTS = {
     stripY = 0,
     minimap = true, -- show the button on the minimap
     minimapAngle = 195, -- where on the minimap's rim, in degrees counted from the right, leftwards
-    buttons = "tabs", -- where the Translate and App buttons sit: "tabs", "top", "bottom" or "hidden"
+    buttons = "tabs", -- where the buttons on the chat window sit: "tabs", "top", "bottom" or "hidden"
+    linksShown = true, -- show the links panel
+    linksLocked = false, -- keep it from being moved and resized outside Edit Mode
+    linksTab = "links", -- the tab it is on, "links" or "names"; a login starts on the first
 }
 
 function ns.Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cff66ccffNai Ma Speak:|r " .. msg)
+end
+
+-- Lets a frame be dragged while the game's Edit Mode is open, outlined so that it can be
+-- found, with a tooltip that names it and gives a hint. `dropped` is called once it is
+-- let go, `editing` with whether Edit Mode is open, each time that changes. Returns how
+-- the frame can be moved, for /tr /probe.
+function ns.MoveInEditMode(frame, title, hint, dropped, editing)
+    local edit = EditModeManagerFrame
+    if not (edit and edit.HookScript) then return "none (no Edit Mode on this client)" end
+    local ok, problem = pcall(function()
+        local outline = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+        outline:SetPoint("TOPLEFT", -3, 3)
+        outline:SetPoint("BOTTOMRIGHT", 3, -3)
+        outline:SetColorTexture(0.4, 0.8, 1, 1)
+        frame:SetMovable(true)
+        frame:SetClampedToScreen(true)
+        frame:RegisterForDrag("LeftButton")
+        frame:SetScript("OnDragStart", frame.StartMoving)
+        frame:SetScript("OnDragStop", function()
+            frame:StopMovingOrSizing()
+            dropped()
+        end)
+        frame:SetScript("OnEnter", function()
+            GameTooltip:SetOwner(frame, "ANCHOR_CURSOR")
+            GameTooltip:SetText(title)
+            GameTooltip:AddLine(hint, 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        frame:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        local function Editing(on)
+            outline:SetShown(on)
+            frame:EnableMouse(on)
+            if editing then editing(on) end
+        end
+        edit:HookScript("OnShow", function() Editing(true) end)
+        edit:HookScript("OnHide", function() Editing(false) end)
+        Editing(edit:IsShown() == true)
+    end)
+    return ok and "Edit Mode" or "failed: " .. tostring(problem)
 end
 
 -- Secret values (Midnight) cannot be compared or concatenated.
@@ -97,6 +139,7 @@ ns.On("PLAYER_LOGIN", function()
     if ns.InitLayout then ns.InitLayout() end
     if ns.InitTabs then ns.InitTabs() end
     if ns.InitButtons then ns.InitButtons() end
+    if ns.InitLinks then ns.InitLinks() end
     if ns.InitMinimap then ns.InitMinimap() end
     if ns.InitOptions then ns.InitOptions() end
     ns.SayVersion()
@@ -118,6 +161,7 @@ local function ShowHelp()
     ns.Print("/tr hello  translate English into Chinese and copy it, to paste into chat")
     ns.Print("/tr /g hello  the same, and open the chat box on guild (or /p, /s, /w Name, /2 ...)")
     ns.Print("/tr /name  explain your target's name in the overlay, or /tr /name 黑熊 for one you type")
+    ns.Print("/tr /links  show or hide the links panel: the players and links of the chat, to click")
     ns.Print("/tr /options  open the options (also under Options > AddOns)")
     ns.Print("/tr /all  toggle showing lines without Chinese in the overlay too")
     ns.Print("/tr /test  send a Chinese test line to the overlay, to check the pixel block and overlay")
@@ -129,6 +173,10 @@ end
 
 local commands = {
     options = function() ns.OpenOptions() end,
+    links = function()
+        ns.ToggleLinks()
+        ns.Print("The links panel is " .. (ns.db.linksShown and "shown." or "hidden."))
+    end,
     all = function()
         ns.db.allLines = not ns.db.allLines
         ns.Print("The overlay shows " .. (ns.db.allLines and "all chat lines." or "Chinese lines only."))
@@ -179,6 +227,7 @@ local commands = {
         ns.Print("Link clicks: " .. tostring(ns.linkSource))
         ns.Print("Overlay scrolling: " .. tostring(ns.wheelSource))
         ns.Print("Chat window buttons: " .. tostring(ns.buttonSource))
+        ns.Print("Links panel: " .. tostring(ns.linksSource))
         ns.Print("Minimap button: " .. tostring(ns.minimapSource))
         ns.Print("Moving the pixel block: " .. tostring(ns.stripMoveSource))
         local font = ChatFrame1 and ChatFrame1.GetFont and ChatFrame1:GetFont()
