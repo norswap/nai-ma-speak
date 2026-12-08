@@ -55,6 +55,11 @@ impl WowView {
 pub fn activate_wow() {
     #[cfg(target_os = "macos")]
     {
+        // Only a game that runs: `open` starts one that does not.
+        let game = objc2_foundation::NSString::from_str("com.blizzard.worldofwarcraft");
+        if objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&game).count() == 0 {
+            return;
+        }
         if let Ok(mut open) = std::process::Command::new("open").args(["-b", "com.blizzard.worldofwarcraft"]).spawn() {
             // Waited for, so no finished process is left behind for each call.
             std::thread::spawn(move || {
