@@ -2024,9 +2024,22 @@ impl CompanionApp {
         // the companion starts, an overlay meant for a chat tab has no place yet; it is
         // not shown where it was last put by hand meanwhile.
         let waiting = !self.draft.anchor_tab.trim().is_empty() && self.chat_windows.is_empty();
-        let under_panel = self.draft.hide_under_panels;
-        let hidden =
-            covered || waiting || anchor.as_ref().is_some_and(|window| !window.shown || (window.under_panel && under_panel));
+        let tab = anchor.as_ref();
+        let why_hidden = if covered {
+            Some("the game is out of sight, or a window lies over the overlay")
+        } else if waiting {
+            Some("the addon has not said where the chat windows are")
+        } else if tab.is_some_and(|window| !window.shown) {
+            Some("its chat tab is not shown")
+        } else if tab.is_some_and(|window| window.under_panel && self.draft.hide_under_panels) {
+            Some("a panel of the game lies over its chat tab")
+        } else {
+            None
+        };
+        let hidden = why_hidden.is_some();
+        if hidden != self.overlay_hidden {
+            crate::diag::log(format!("overlay: {}", why_hidden.map_or("shown".into(), |why| format!("hidden, {why}"))));
+        }
         self.overlay_area = area.filter(|_| locked && !hidden);
         let builder = ViewportBuilder::default()
             .with_title("Nai Ma Speak overlay")
