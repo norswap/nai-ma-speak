@@ -35,6 +35,10 @@ the translation as a transparent click-through overlay over the game.
 of colored pixels (128x18 pixels). One advantage of this method is that the chat to be translated does not need to be
 visible on screen.
 
+The game hides some chat from AddOns (community channels, and chat during boss fights and the like). For those
+lines, the AddOn has the game draw the text in a second small block next to the first, in a font where every character
+is a pattern of pixels, which the companion reads. That text is only on screen for a moment.
+
 **The companion app cannot talk to the AddOn.** This would employ the same methods as bots, and is therefore risky.
 
 Once the app gets the line, it uses a third-party service to translate it: either a free translation service (Bing or
@@ -95,18 +99,19 @@ More features below. I've highlighted the important stuff **in bold**.
 - Choose between pinyin and bopomofo for phonetics.
 - **Built-in knowledge of WoW slang, locations and abbreviations when using LLMs.**
 - Links to items, quests, etc. are shown in your client's language (the name comes directly from your game client).
-  - However, they are not clickable, as the overlay cannot be interacted with.
+- Links displayed on the overlay are not clickable, but a dedicated links panel allows easy access to them.
 
 ### Overlay Features
 
-- The overlay is scrollable when anchored to a chat tab, and on macOS also when floating.
+- The overlay is scrollable, anchored to a chat tab or floating.
   - The overlay is not otherwise interactive.
-  - On macOS, the scroll is sensitive to every "notch" in your scroll wheel (unlike the built-in chat).
+  - The scroll is sensitive to every "notch" in your scroll wheel (unlike the built-in chat).
   - You can select the number of lines that each scroll passes (in the companion app).
 - The overlay behaviour can be customized in the *"Overlay"* tab of the companion app.
   - Choose whether to translate player names.
   - Choose whether to display the original Chinese line.
   - Show the overlay when the game isn't showing.
+  - Hide the overlay under the game's map, store and other panels (otherwise it stays on top of them).
 - **Only translate some messages by selecting a source window: only messages from that window will be translated and
   shown on the overlay.** (in the AddOn options)
 - Select whether messages containing no Chinese are passed through the overlay or not (in the AddOn options).
@@ -127,20 +132,17 @@ By default, each character's overlay chat history is preserved separately. The h
 Other stuff:
 
 - You can move the location of the pixel block in the AddOn options, or reposition it manually in edit mode.
-- You can bring up the companion app via the *"App"* button for quick access.
+- You can bring up the companion app or the AddOn options via the *"Options"* button for quick access.
 - The companion app auto-updates itself and the AddOn.
 
 ## Limitations & Pitfalls
 
-- **The pixel block must be visible (showing on the screen, not covered by another window).**
+- **The pixel & text blocks must be visible (showing on the screen, not covered by another window).**
   - Lines missed while it was covered are sent again once it is visible: the AddOn keeps repeating its most recent
     lines while chat is quiet.
 
-
-- **Doesn't work in "community channels", during boss fights, during Mythic+ runs, or in battlegrounds and arenas.**
-  (The game hides these chat messages from AddOns.)
-
-- **The overlay isn't scrollable when floating on Windows & Linux.** Anchor it to a chat tab to get scrolling.
+- **For community channels, battlegrounds, arenas, mythic runs, and dungeon combat, the links are not listed in the
+  link panel.** The addon cannot access the text directly, and the companion cannot send data back to the game.
 
 - Non-LLM services do not support the explanation modes (`[?]` and `[?N]`).
 
@@ -186,6 +188,7 @@ Everything the commands do can be achieved via the UI (*"Translate"* button in-g
 | `/tr /g hello` | The same, reopening the chat box on that target: `/p`, `/s`, `/y`, `/ra`, `/i`, `/o`, `/2`, `/w Name`, `/r` |
 | `/tr /name` | Explain your target's name in the overlay; `/tr /name 黑熊` for one you type |
 | `/tr /options` | Open the AddOn's options |
+| `/tr /links` | Show or hide the links panel |
 | `/tr /all` | Toggle lines without Chinese in the overlay |
 | `/tr /test` | Send a Chinese test line to the overlay, seen only by you, to check the block and overlay |
 | `/tr /help` | List the commands |
