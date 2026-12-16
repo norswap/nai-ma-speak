@@ -383,6 +383,25 @@ Check("a line hidden during a fight has holes for its speaker and its text", Fra
     "1 | [Party] [" .. HOLE .. "]:  | " .. HOLE .. " | ffffff | " .. HOLE,
 })
 Check("which the text block shows", InBlock(), "// <number> / ? / ? //")
+-- The player's own lines are kept back the same: a whisper sent, and an emote, which the
+-- game words without a name around it.
+Kept("CHAT_MSG_WHISPER_INFORM", 9101)
+Kept("CHAT_MSG_EMOTE", 9102)
+Kept("CHAT_MSG_TEXT_EMOTE", 9103)
+ns.handlers.CHAT_MSG_SYSTEM(SECRET, "", "", "", "", "", 0, 0, "", 0, 9104)
+Check("a whisper sent and emotes hidden during a fight have their holes too", Frames(), {
+    "1 | To [" .. HOLE .. "]:  | " .. HOLE .. " | ffffff | " .. HOLE,
+    "1 | " .. HOLE .. "  | " .. HOLE .. " | ffffff | " .. HOLE,
+    "1 |  | " .. HOLE .. " | ffffff | ",
+})
+-- Of the lines waiting for the text block, the newest goes first.
+Check("an emote of the game's is its message alone in the text block", InBlock(),
+    "// <number> / ? / ? //\n// <number> / ? //\n// <number> / ? / ? //")
+NaiMaSpeakDB.sourceWindow, ChatTypeGroup, ChatFrame2.messageTypeList = "Pick", { WHISPER = { "CHAT_MSG_WHISPER", "CHAT_MSG_WHISPER_INFORM" } }, { "WHISPER" }
+Kept("CHAT_MSG_WHISPER_INFORM", 9105)
+Kept("CHAT_MSG_TEXT_EMOTE", 9106)
+Check("with a window copied, only those it shows", Frames(), { "1 | To [" .. HOLE .. "]:  | " .. HOLE .. " | ffffff | " .. HOLE })
+NaiMaSpeakDB.sourceWindow, ChatTypeGroup, ChatFrame2.messageTypeList, blockShown = "", nil, {}, {}
 -- A copied chat window's line, as the window words it.
 -- Where the block is was told with the first line; it is told again after a while.
 NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 5
@@ -405,7 +424,7 @@ Check("the text block shows a line again when the strip repeats it, under the li
     "// " .. number .. " / |Kv12|k //\n// " .. number .. " / |Kv12|k //")
 numbered, ns.db.repeatLines = false, 0
 Frames()
-Check("the probe says how the text block fares", ns.BlockState(), "Text block: ready; shown 5 times")
+Check("the probe says how the text block fares", ns.BlockState(), "Text block: ready; shown 9 times")
 
 -- Markup helpers -----------------------------------------------------------------------
 

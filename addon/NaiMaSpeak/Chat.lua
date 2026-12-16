@@ -373,6 +373,9 @@ end
 -- the game words it.
 local PLAYER_CHAT = {}
 for _, event in ipairs(CHAT_EVENTS) do PLAYER_CHAT[event] = true end
+-- All that is kept back so: player chat, the whispers the player sends and emotes.
+local KEPT_BACK = { CHAT_MSG_WHISPER_INFORM = true, CHAT_MSG_EMOTE = true, CHAT_MSG_TEXT_EMOTE = true }
+for event in pairs(PLAYER_CHAT) do KEPT_BACK[event] = true end
 
 -- A line of player chat as a chat window writes it, for the links panel: the speaker's
 -- name as the link the game makes of it, then the message with its links.
@@ -478,28 +481,37 @@ local function TryReveal()
     if line then pcall(GiveUp, line) end
 end
 
--- Gives a hidden line of player chat its place in the overlay, once. With a
--- chat window copied, only the lines that window shows. `msg` and `author` are
--- as the game gave them, unreadable.
+-- Gives a hidden line its place in the overlay, once. With a chat window copied,
+-- only the lines that window shows. `msg` and `author` are as the game gave them,
+-- unreadable.
 local function Hide(event, msg, author, zone, channel, channelIndex, baseName, lineID)
-    if not PLAYER_CHAT[event] or type(lineID) ~= "number" or handled[lineID] ~= nil then return end
+    if not KEPT_BACK[event] or type(lineID) ~= "number" or handled[lineID] ~= nil then return end
     local window = MirroredWindow()
     if window and not Shows(window, event, zone, baseName) then return end
     Remember(lineID, false)
-    -- The wording before and after the speaker's name, and without one.
-    local before, after = unpack(AROUND_NAME[event] or { "[", "]: " })
-    local label = before:gsub("%[$", "")
+    -- The wording before and after the speaker's name. A line worded without the name
+    -- (an emote of the game's: "You wave.") is its message alone.
+    local around = AROUND_NAME[event]
     if event == "CHAT_MSG_CHANNEL" then
-        label = type(channel) == "string" and channel ~= "" and ("[" .. channel .. "] ") or ""
-        before, after = label .. "[", "]: "
+        local label = type(channel) == "string" and channel ~= "" and ("[" .. channel .. "] ") or ""
+        around = { label .. "[", "]: " }
     end
+    local before, after = unpack(around or {})
+    local label = (before or ""):gsub("%[$", "")
     local line = { lineID = lineID, event = event, channel = channel, channelIndex = channelIndex,
         label = Markup(label), color = (LineColor(event, channelIndex)), number = NextNumber() }
+    local function InBlock()
+        if before then return ns.ShowInBlock(line.number, author, msg) end
+        return ns.ShowInBlock(line.number, msg)
+    end
     local reveal = ChatHidden() ~= nil and C_ChatInfo.GetChatLineText ~= nil
-    local ok, shown = pcall(ns.ShowInBlock, line.number, author, msg)
+    local ok, shown = pcall(InBlock)
     line.held = ok and shown
-    if line.held then
+    if line.held and before then
         line.text = Line("1", Markup(before) .. HOLE .. after, HOLE, line.color, HOLE, line.number)
+        ns.SendToStrip(line.text)
+    elseif line.held then
+        line.text = Line("1", "", HOLE, line.color, "", line.number)
         ns.SendToStrip(line.text)
     elseif reveal then
         line.text = Line("0", line.label, HIDDEN_FOR_NOW, line.color, "", line.number)
@@ -514,7 +526,7 @@ local function Hide(event, msg, author, zone, channel, channelIndex, baseName, l
     end
     -- With the line, the text block shows again what goes in its holes, until it is read back.
     ns.RepeatOnStrip(function()
-        if line.held then pcall(ns.ShowInBlock, line.number, author, msg) end
+        if line.held then pcall(InBlock) end
         return line.text
     end)
 end
