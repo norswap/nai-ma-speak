@@ -323,6 +323,14 @@ Kept("CHAT_MSG_GUILD", 9006)
 Check("with a window copied, only the kinds of line it shows", (Numbered()), { "0 | [Party]  | (hidden from addons) | ffffff | " })
 Check("the probe says how hidden chat fared", ns.HiddenChat(),
     "Hidden chat: cannot be read back on this client; 0 waiting, 2 read back, 3 not read")
+-- A line left to a copied window that cannot be read either is counted too.
+C_ChatInfo = { InChatMessagingLockdown = function() return true end }
+ns.handlers.CHAT_MSG_SYSTEM("You are now AFK.", "")
+ChatFrame2:AddMessage(SECRET, 1, 1, 1)
+C_ChatInfo = nil
+Check("and which hidden lines got no place, and why", ns.PassedOver(),
+    "Hidden lines passed over: GUILD (not in the copied window) 1, SYSTEM (a kind not shown) 1, "
+        .. "SYSTEM (readable, left to the copied window) 1; 1 lines of the copied window not readable")
 -- The game failing where a line is read: the line is given up and the watch goes on.
 NaiMaSpeakDB.sourceWindow, fight = "", true
 C_ChatInfo = { InChatMessagingLockdown = function() return fight end, GetChatLineText = Later(1), GetChatLineSenderName = Later(2) }
@@ -376,6 +384,9 @@ Check("a community channel's line goes out with a hole for its message, and wher
     "B | -2 | 20 | 132 | 112 | 1\n1 | [1. Guildies] [小明]:  | " .. HOLE .. " | ffffff | 小明",
 })
 Check("and the text block shows the token under the line's number", InBlock(), "// <number> / |Kv12|k //")
+-- A community's message that is no token is sent like any channel's.
+filters.CHAT_MSG_COMMUNITIES_CHANNEL(nil, "CHAT_MSG_COMMUNITIES_CHANNEL", "副本缺補", "小明", "", "1. Community:5:1", "", "", 0, 8, "", 0, 555610, "guid-2")
+Check("a community channel's line that can be read goes out whole", Frames(), { "1 | [1. Guildies] [小明]:  | 副本缺補 | ffffff | 小明" })
 -- A line hidden during a fight: its speaker and its text can be joined, not read.
 setmetatable(SECRET, { __concat = function(a, b) return (a == SECRET and "?" or a) .. (b == SECRET and "?" or b) end })
 Kept("CHAT_MSG_PARTY", 9100)

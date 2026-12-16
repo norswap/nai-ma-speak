@@ -386,6 +386,14 @@ local function WithLinks(event, msg, author, lineID, guid, channelIndex)
     return "|Hplayer:" .. author .. ":" .. tostring(lineID) .. ":" .. event:sub(10) .. "|h[" .. name .. "]|h " .. msg
 end
 
+-- The lines that got no place in the overlay while the game kept chat back, counted
+-- by kind and by why, for /tr /probe: nothing else tells of them.
+local passedOver, unreadable = {}, 0
+local function PassOver(event, why)
+    local key = event:sub(10) .. " " .. why
+    passedOver[key] = (passedOver[key] or 0) + 1
+end
+
 local HIDDEN_FOR_NOW = "(hidden from addons for now; translated when the game allows it)"
 local HIDDEN = "(hidden from addons)"
 local HIDDEN_CHECK = 2 -- seconds between tries to read the waiting lines
@@ -451,12 +459,12 @@ local function Reveal()
             local author = OfLine(C_ChatInfo.GetChatLineSenderName, line.lineID)
             local guid = OfLine(C_ChatInfo.GetChatLineSenderGUID, line.lineID)
             local kind, prefix, body, color, speaker = Worded(line.event, msg, author, line.channel, line.channelIndex, guid)
-            ns.NoteLinks(WithLinks(line.event, msg, author, line.lineID, guid, line.channelIndex))
             if handled[line.lineID] ~= nil then handled[line.lineID] = kind == "1" and Plain(body) end
             line.text = Line(kind, prefix, body, color, speaker, line.number)
             line.held = false
             readBack = readBack + 1
             ns.SendToStrip(line.text)
+            ns.NoteLinks(WithLinks(line.event, msg, author, line.lineID, guid, line.channelIndex))
         elseif ChatHidden() then
             return
         else
@@ -485,9 +493,14 @@ end
 -- only the lines that window shows. `msg` and `author` are as the game gave them,
 -- unreadable.
 local function Hide(event, msg, author, zone, channel, channelIndex, baseName, lineID)
-    if not KEPT_BACK[event] or type(lineID) ~= "number" or handled[lineID] ~= nil then return end
+    if not KEPT_BACK[event] then return PassOver(event, "(a kind not shown)") end
+    if type(lineID) ~= "number" then return PassOver(event, "(no line number)") end
+    if handled[lineID] ~= nil then return end
     local window = MirroredWindow()
-    if window and not Shows(window, event, zone, baseName) then return end
+    if window and not Shows(window, event, zone, baseName) then
+        local untold = event == "CHAT_MSG_CHANNEL" and zone == nil and baseName == nil
+        return PassOver(event, untold and "(its channel not told)" or "(not in the copied window)")
+    end
     Remember(lineID, false)
     -- The wording before and after the speaker's name. A line worded without the name
     -- (an emote of the game's: "You wave.") is its message alone.
@@ -580,17 +593,26 @@ local function Capture(event, msg, author, _, channel, _, _, zone, channelIndex,
         if not ok then hiddenProblem = tostring(problem) end
         return
     end
-    if ns.IsSecret(channel) or ns.IsSecret(lineID) or ns.IsSecret(channelIndex) then return end
+    if ns.IsSecret(channel) or ns.IsSecret(lineID) or ns.IsSecret(channelIndex) then
+        return PassOver(event, "(its channel or number kept back)")
+    end
     if type(msg) ~= "string" then return end
     if lineID ~= nil and handled[lineID] ~= nil then return lineID, handled[lineID] and HasChinese(handled[lineID]) or false end
     local chinese = HasChinese(msg)
     local hold = ns.BlockReady() and msg:find("|K", 1, true) ~= nil
     if lineID ~= nil then Remember(lineID, (chinese or hold) and Plain(Markup(msg, hold and {} or nil))) end
-    if event == COMMUNITY and not hold then return lineID, chinese end
-    if MirroredWindow() or not (chinese or hold or ns.db.allLines) then return lineID, chinese end
+    -- A token with no text block to show it in; a community's message that can be read
+    -- is sent like any channel's.
+    if event == COMMUNITY and not hold and msg:find("|K", 1, true) then return lineID, chinese end
+    if MirroredWindow() then
+        if ChatHidden() then PassOver(event, "(readable, left to the copied window)") end
+        return lineID, chinese
+    end
+    if not (chinese or hold or ns.db.allLines) then return lineID, chinese end
 
-    ns.NoteLinks(WithLinks(event, msg, author, lineID, guid, channelIndex))
     SendChat(function() return Worded(event, msg, author, channel, channelIndex, guid, hold) end)
+    -- After the line: nothing that goes wrong with the links panel keeps a line back.
+    ns.NoteLinks(WithLinks(event, msg, author, lineID, guid, channelIndex))
     return lineID, chinese
 end
 
@@ -644,10 +666,13 @@ end
 
 local function Mirror(frame, text, r, g, b)
     if not ns.db or frame ~= MirroredWindow() then return end
-    if ns.IsSecret(text) or ns.IsSecret(r) or ns.IsSecret(g) or ns.IsSecret(b) then return end
+    if ns.IsSecret(text) or ns.IsSecret(r) or ns.IsSecret(g) or ns.IsSecret(b) then
+        unreadable = unreadable + 1
+        return
+    end
     if type(text) ~= "string" then return end
-    ns.NoteLinks(text)
     SendShown(text, r, g, b)
+    ns.NoteLinks(text)
 end
 
 -- The links after a line: [T] sends it to the overlay to be translated again
@@ -752,6 +777,15 @@ end
 function ns.MirrorLine(frame, text, r, g, b)
     local ok, problem = pcall(Mirror, frame, text, r, g, b)
     if not ok then ns.mirrorSource = "failed: " .. tostring(problem) end
+end
+
+-- The hidden lines that got no place in the overlay, for /tr /probe.
+function ns.PassedOver()
+    local kinds = {}
+    for kind, count in pairs(passedOver) do kinds[#kinds + 1] = kind .. " " .. count end
+    table.sort(kinds)
+    return "Hidden lines passed over: " .. (#kinds > 0 and table.concat(kinds, ", ") or "none")
+        .. "; " .. unreadable .. " lines of the copied window not readable"
 end
 
 -- Runs before a chat window words and adds the line, so Mirror finds it

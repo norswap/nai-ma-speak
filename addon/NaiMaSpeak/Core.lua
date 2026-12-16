@@ -222,6 +222,7 @@ local commands = {
         ns.Print("Lines sent: " .. ((ns.db.sourceWindow or "") == "" and "all chat" or ("what the " .. ns.db.sourceWindow .. " window shows")))
         ns.Print("Chat window copying: " .. tostring(ns.mirrorSource))
         ns.Print(ns.HiddenChat())
+        ns.Print(ns.PassedOver())
         ns.Print(ns.BlockState())
         ns.Print(ns.CommunityContent())
         ns.Print("Link clicks: " .. tostring(ns.linkSource))
