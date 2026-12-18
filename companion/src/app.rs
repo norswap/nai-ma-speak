@@ -2097,6 +2097,13 @@ impl CompanionApp {
         }
     }
 
+    /// Whether the overlay goes under this window: while this one has the keyboard, so
+    /// that it lies over the overlay and not the other way round. Unlocked, the overlay
+    /// stays in reach.
+    fn overlay_under_window(&self, ctx: &egui::Context) -> bool {
+        self.locked && ctx.input(|i| i.viewport().focused) == Some(true)
+    }
+
     fn overlay(&mut self, ctx: &egui::Context) {
         // On a chat tab the overlay takes that window's place, size and font size.
         let anchor = layout::anchor(&self.chat_windows, &self.draft.anchor_tab).cloned();
@@ -2115,11 +2122,9 @@ impl CompanionApp {
             Some(window) => Some(window.rect),
             None => self.overlay_rect.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
         };
-        // While this window has the keyboard the overlay goes under it, and needs no hiding
-        // from it; only the game still has to be on screen. Unlocked it stays in reach.
-        let under_window = locked && ctx.input(|i| i.viewport().focused) == Some(true);
-        #[cfg(target_os = "macos")]
-        crate::focus::stack_overlay(under_window);
+        // Under this window (see `logic`) the overlay needs no hiding from it; only the
+        // game still has to be on screen.
+        let under_window = self.overlay_under_window(ctx);
         let seen = self.wow_view.shows_overlay(area.filter(|_| !under_window));
         let covered = locked && self.draft.hide_when_unfocused && !seen;
         // Until the addon has reported the chat windows, which takes a few seconds after
@@ -2330,6 +2335,17 @@ impl CompanionApp {
 }
 
 impl eframe::App for CompanionApp {
+    /// Runs before every pass, and alone while none of the app's windows can be seen, when
+    /// no pass is run. The overlay is stacked here for that case: under this window, the
+    /// game's window covers both when it comes forward, and if that is known before the
+    /// next pass, no pass would ever come to float the overlay over the game again.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        crate::focus::stack_overlay(self.overlay_under_window(ctx));
+        #[cfg(not(target_os = "macos"))]
+        let _ = ctx;
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.passes.begin();
