@@ -317,20 +317,19 @@ Check("a line the game no longer has stays hidden", (Numbered()), { "0 |  | (hid
 C_ChatInfo = nil
 Kept("CHAT_MSG_SAY", 9004)
 Check("as does every hidden line where the game cannot be asked", (Numbered()), { "0 |  | (hidden from addons) | ffffff | " })
-NaiMaSpeakDB.sourceWindow, ChatTypeGroup, ChatFrame2.messageTypeList = "Pick", { PARTY = { "CHAT_MSG_PARTY" } }, { "PARTY" }
-Kept("CHAT_MSG_PARTY", 9005)
-Kept("CHAT_MSG_GUILD", 9006)
-Check("with a window copied, only the kinds of line it shows", (Numbered()), { "0 | [Party]  | (hidden from addons) | ffffff | " })
 Check("the probe says how hidden chat fared", ns.HiddenChat(),
-    "Hidden chat: cannot be read back on this client; 0 waiting, 2 read back, 3 not read")
--- A line left to a copied window that cannot be read either is counted too.
-C_ChatInfo = { InChatMessagingLockdown = function() return true end }
-ns.handlers.CHAT_MSG_SYSTEM("You are now AFK.", "")
-ChatFrame2:AddMessage(SECRET, 1, 1, 1)
-C_ChatInfo = nil
-Check("and which hidden lines got no place, and why", ns.PassedOver(),
-    "Hidden lines passed over: GUILD (not in the copied window) 1, SYSTEM (a kind not shown) 1, "
-        .. "SYSTEM (readable, left to the copied window) 1; 1 lines of the copied window not readable")
+    "Hidden chat: cannot be read back on this client; 0 waiting, 2 read back, 2 not read")
+-- A copied chat window is handed the hidden lines it shows, whatever their kind: the
+-- events are left alone. Without the text block such a line can only say it is hidden.
+NaiMaSpeakDB.sourceWindow = "Pick"
+Kept("CHAT_MSG_PARTY", 9005)
+ns.handlers.CHAT_MSG_SYSTEM(SECRET, "")
+Check("with a window copied, hidden events send nothing", Frames(), {})
+ChatFrame2:AddMessage(SECRET, 0.25, 1, 0.25)
+ChatFrame1:AddMessage(SECRET, 1, 1, 1)
+Check("and the window's hidden line says so, in its color", (Numbered()), { "0 |  | (hidden from addons) | 40ff40 | " })
+Check("the probe counts the hidden lines that got no place, and those of the window", ns.PassedOver(),
+    "Hidden lines passed over: SYSTEM (a kind not shown) 1; of the copied window, 0 shown by the text block and 1 not")
 -- The game failing where a line is read: the line is given up and the watch goes on.
 NaiMaSpeakDB.sourceWindow, fight = "", true
 C_ChatInfo = { InChatMessagingLockdown = function() return fight end, GetChatLineText = Later(1), GetChatLineSenderName = Later(2) }
@@ -343,7 +342,7 @@ Check("and the probe says why", ns.HiddenChat():match("; failed: .*(no such func
 tick()
 Check("and the watch ends with nothing left to read", tick, nil)
 C_ChatInfo, Ambiguate = nil, function(name) return name end
-NaiMaSpeakDB.sourceWindow, ChatTypeGroup, ChatFrame2.messageTypeList = "", nil, {}
+NaiMaSpeakDB.sourceWindow = ""
 C_Timer.NewTicker, numbered, frames = newTicker, false, {}
 
 -- The text block ---------------------------------------------------------------------------
@@ -381,7 +380,7 @@ end
 Community(555600)
 Community(555600)
 Check("a community channel's line goes out with a hole for its message, and where the text block is", Frames(), {
-    "B | -2 | 20 | 132 | 112 | 1\n1 | [1. Guildies] [小明]:  | " .. HOLE .. " | ffffff | 小明",
+    "B | -2 | 20 | 132 | 154 | 1\n1 | [1. Guildies] [小明]:  | " .. HOLE .. " | ffffff | 小明",
 })
 Check("and the text block shows the token under the line's number", InBlock(), "// <number> / |Kv12|k //")
 -- A community's message that is no token is sent like any channel's.
@@ -408,18 +407,26 @@ Check("a whisper sent and emotes hidden during a fight have their holes too", Fr
 -- Of the lines waiting for the text block, the newest goes first.
 Check("an emote of the game's is its message alone in the text block", InBlock(),
     "// <number> / ? / ? //\n// <number> / ? //\n// <number> / ? / ? //")
-NaiMaSpeakDB.sourceWindow, ChatTypeGroup, ChatFrame2.messageTypeList = "Pick", { WHISPER = { "CHAT_MSG_WHISPER", "CHAT_MSG_WHISPER_INFORM" } }, { "WHISPER" }
+-- A copied chat window's hidden line goes to the text block whole, as the window words
+-- it: the line is one hole, and nothing is told of its kind or its speaker.
+NaiMaSpeakDB.sourceWindow, blockShown = "Pick", {}
 Kept("CHAT_MSG_WHISPER_INFORM", 9105)
-Kept("CHAT_MSG_TEXT_EMOTE", 9106)
-Check("with a window copied, only those it shows", Frames(), { "1 | To [" .. HOLE .. "]:  | " .. HOLE .. " | ffffff | " .. HOLE })
-NaiMaSpeakDB.sourceWindow, ChatTypeGroup, ChatFrame2.messageTypeList, blockShown = "", nil, {}, {}
+ChatFrame2:AddMessage(SECRET, 1, 0.5, 1)
+ChatFrame2:AddMessage(SECRET, SECRET, SECRET, SECRET)
+Check("a copied window's hidden line is one hole, in the window's color if that is told", Frames(), {
+    "1 |  | " .. HOLE .. " | ff80ff | ",
+    "1 |  | " .. HOLE .. " | ffffff | ",
+})
+Check("which the text block fills with the line as the window words it", InBlock(), "// <number> / ? //\n// <number> / ? //")
+Check("and the probe counts them", ns.PassedOver():match("; (.*)$"), "of the copied window, 2 shown by the text block and 1 not")
+NaiMaSpeakDB.sourceWindow, blockShown = "", {}
 -- A copied chat window's line, as the window words it.
 -- Where the block is was told with the first line; it is told again after a while.
 NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 5
 ChatFrame2:AddMessage("12:31 [8. Global] |HplayerCommunity:小明:57:1:17:15|h[小明]|h: |Kx37|k", 1, 1, 1)
 Community(555601)
 Check("a copied window's line has the hole where the window shows the token", Frames(), {
-    "B | -2 | 20 | 132 | 112 | 1\n1 | 12:31 [8. Global] [小明]:  | " .. HOLE .. " | ffffff | 小明",
+    "B | -2 | 20 | 132 | 154 | 1\n1 | 12:31 [8. Global] [小明]:  | " .. HOLE .. " | ffffff | 小明",
 })
 Check("and the event's line is left to the window", InBlock(), "// <number> / |Kx37|k //")
 Check("a hole a player types is no hole", ns.Markup("a" .. HOLE .. "b"), "ab")
@@ -435,7 +442,7 @@ Check("the text block shows a line again when the strip repeats it, under the li
     "// " .. number .. " / |Kv12|k //\n// " .. number .. " / |Kv12|k //")
 numbered, ns.db.repeatLines = false, 0
 Frames()
-Check("the probe says how the text block fares", ns.BlockState(), "Text block: ready; shown 9 times")
+Check("the probe says how the text block fares", ns.BlockState(), "Text block: ready; shown 10 times")
 
 -- Markup helpers -----------------------------------------------------------------------
 

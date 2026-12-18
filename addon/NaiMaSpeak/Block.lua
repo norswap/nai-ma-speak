@@ -32,9 +32,10 @@ local PIXELS = 1 -- physical screen pixels per block side of a glyph
 local GLYPH = 6 * PIXELS -- a glyph is 6 blocks high and wide
 -- As wide as the pixel block, with at least PAD pixels beside the text: the game draws
 -- it a pixel off where it is put. The game sets glyphs one pixel apart. As many rows as
--- hold the longest chat line and its speaker.
+-- hold the longest chat line as a chat window words it, with its time, channel and
+-- speaker, and the room lost where the game wraps a row at a space.
 local PAD = 2
-local ROOM = 300 -- glyphs
+local ROOM = 420 -- glyphs
 local WIDTH = ns.STRIP.cols * ns.STRIP.block
 local COLS = math.floor((WIDTH - 2 * PAD) / (GLYPH + 1))
 local ROWS = math.ceil(ROOM / COLS)

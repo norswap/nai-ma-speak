@@ -55,10 +55,34 @@ impl ChatLine {
         self.speaker.contains(HOLE) || self.prefix.iter().chain(&self.body).any(|span| span.text.contains(HOLE))
     }
 
+    /// Whether the line is one hole and nothing else: a line a copied chat window shows
+    /// that the game keeps from the addon whole. The text block shows it as the window
+    /// words it.
+    fn kept_whole(&self) -> bool {
+        self.speaker.is_empty() && self.prefix.is_empty() && matches!(self.body.as_slice(), [span] if span.text == HOLE.to_string())
+    }
+
+    /// Parts a line read whole, "12:30 [Party] [Name-Realm]: text", into the message and
+    /// what comes before it, and names its speaker, as the addon does for a line it can
+    /// read. The message starts after the first colon that a space follows; or that
+    /// Chinese follows, where a row of the text block ended at the colon and the space was
+    /// not drawn. The speaker is the last name in brackets before it, without the realm.
+    /// A line with no such colon is nobody's message and stays whole.
+    fn part(&mut self) {
+        let Some(whole) = self.body.first().map(|span| span.text.clone()) else { return };
+        let message_follows = |colon: &usize| whole[colon + 1..].starts_with(|next: char| next == ' ' || !next.is_ascii());
+        let Some(colon) = whole.match_indices(':').map(|(at, _)| at).find(message_follows) else { return };
+        let (before, message) = (&whole[..=colon], whole[colon + 1..].trim_start());
+        let name = before.rfind('[').and_then(|open| before[open + 1..].split_once(']')).map(|(name, _)| name);
+        self.speaker = name.and_then(|name| name.split('-').next()).unwrap_or_default().to_string();
+        self.prefix = vec![Span::plain(format!("{before} "))];
+        self.body = vec![Span::plain(message)];
+    }
+
     /// The line with its holes filled from `parts`, in order through prefix and body. A
     /// speaker that is a hole is named by the first part, which the game gives with the
     /// speaker's realm: the name is used without it. A hole with no part stays one, to be
-    /// filled later.
+    /// filled later. A line kept back whole is parted once it is filled.
     pub fn filled(&self, parts: &[String]) -> ChatLine {
         let mut line = self.clone();
         let named = self.speaker == HOLE.to_string();
@@ -74,6 +98,9 @@ impl ChatLine {
         }
         if let Some(name) = name {
             line.speaker = name.to_string();
+        }
+        if self.kept_whole() && !line.has_holes() {
+            line.part();
         }
         line
     }
@@ -269,6 +296,29 @@ mod tests {
         assert_eq!(filled.prefix, community.prefix);
         let whole = line("[Bob]: ", "hi", "Bob");
         assert_eq!((whole.has_holes(), whole.filled(&parts(&["x"]))), (false, whole.clone()));
+    }
+
+    #[test]
+    fn a_line_kept_back_whole_is_parted_where_its_message_starts() {
+        let kept = ChatLine { speaker: String::new(), color: [255; 3], prefix: vec![], body: spans("\u{fffc}"), number: Some(7) };
+        let read = |text: &str| {
+            let line = kept.filled(&[text.to_string()]);
+            (plain(&line.prefix), plain(&line.body), line.speaker)
+        };
+        let parted = |prefix: &str, body: &str, speaker: &str| (prefix.to_string(), body.to_string(), speaker.to_string());
+        // As a chat window words it: the time, the channel, the speaker with a realm.
+        assert_eq!(read("12:30 [Party] [Nors Darkraven-暗影之月]: 副本缺補: 來"), parted("12:30 [Party] [Nors Darkraven-暗影之月]: ", "副本缺補: 來", "Nors Darkraven"));
+        assert_eq!(read("12:30:05 To [小明]: hi"), parted("12:30:05 To [小明]: ", "hi", "小明"));
+        assert_eq!(read("[小明] whispers: 在嗎"), parted("[小明] whispers: ", "在嗎", "小明"));
+        // A row of the text block that ends at the colon: the game draws no space there.
+        assert_eq!(read("[8. Global] [小明]:副本缺補"), parted("[8. Global] [小明]: ", "副本缺補", "小明"));
+        // Nobody's message: an emote, a system line. One with a colon has no speaker.
+        assert_eq!(read("12:30 小明 waves."), parted("", "12:30 小明 waves.", ""));
+        assert_eq!(read("You receive loot: [Linen Cloth]"), parted("You receive loot: ", "[Linen Cloth]", ""));
+        // Not yet read, it stays a hole; and a line with more than a hole is not parted.
+        assert_eq!(kept.filled(&[]), kept);
+        let token = ChatLine { prefix: spans("[小明]: "), speaker: "小明".into(), ..kept.clone() };
+        assert_eq!(plain(&token.filled(&["a: b".to_string()]).body), "a: b");
     }
 
     #[test]

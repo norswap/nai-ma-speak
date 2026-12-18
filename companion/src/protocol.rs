@@ -12,7 +12,9 @@
 //!   word, [?N] to explain the speaker's name (prefix and body are then empty).
 //!   Prefix and body may have holes (`markup::HOLE`) where the game keeps text from the
 //!   addon; what goes in them comes by the text block (see `block`), under the line's
-//!   number. A speaker that is a hole is what goes in the first.
+//!   number. A speaker that is a hole is what goes in the first. A line that is one hole
+//!   and nothing else is a chat window's whole line, kept back: the companion parts it
+//!   into speaker and message (see `ChatLine::filled`).
 //! - `B`, then the left, top, width and height of the text block, in game pixels from
 //!   the strip's top-left corner, and the side of a block of its glyphs, in game pixels;
 //!   sent when the block first shows a line, when it has moved, and every few seconds
