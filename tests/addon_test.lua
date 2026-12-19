@@ -327,10 +327,10 @@ Check("without the text block a hidden line says so, once for the windows that s
     "0 |  | (hidden from addons) | ffffff | ",
 })
 NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 1
-ChatFrame2:AddMessage(SECRET, 1, 1, 0)
+ChatFrame2:AddMessage(SECRET, 1, 1, 0, 1, nil, nil, "CHAT_MSG_SAY", { SECRET, SECRET, [11] = SECRET })
 ChatFrame1:AddMessage(SECRET, 1, 1, 1)
 Check("of a chosen window's hidden lines too, and no other's", Numbered(), { "0 |  | (hidden from addons) | ffff00 | " })
-Check("the probe counts them", ns.KeptLines(), "Lines hidden from addons: 0 shown by the text block and 3 not")
+Check("the probe counts them", ns.KeptLines(), "Lines hidden from addons: 0 shown by the text block and 3 not; 0 came with the game's number for them")
 NaiMaSpeakDB.sourceWindow = ""
 numbered, frames = false, {}
 
@@ -384,7 +384,7 @@ ChatFrame1:AddMessage(SECRET, SECRET, SECRET, SECRET)
 ChatFrame1:AddMessage("a line that can be read", 1, 1, 1)
 ChatFrame3:AddMessage(SECRET, 1, 1, 1)
 clock = clock + 1
-ChatFrame1:AddMessage(SECRET, 1, 1, 1)
+ChatFrame1:AddMessage(SECRET, 1, 1, 1, 1, nil, nil, "CHAT_MSG_SAY", { SECRET, SECRET, [11] = 9001 })
 Check("a hidden line is one hole, in the window's color if that is told, and marked where it may repeat the one before", Frames(), {
     "1 |  | " .. HOLE .. " | ff80ff | ",
     "2 |  | " .. HOLE .. " | ff80ff | \n1 |  | " .. HOLE .. " | ffffff | \n0 |  | a line that can be read | ffffff | \n"
@@ -393,7 +393,7 @@ Check("a hidden line is one hole, in the window's color if that is told, and mar
 -- Of the lines waiting for the text block, the newest goes first.
 Check("which the text block fills with the line as the window words it", InBlock(),
     "// <number> / ? //\n// <number> / ? //\n// <number> / ? //\n// <number> / ? //\n// <number> / ? //")
-Check("and the probe counts them", ns.KeptLines(), "Lines hidden from addons: 5 shown by the text block and 3 not")
+Check("and the probe counts them", ns.KeptLines(), "Lines hidden from addons: 5 shown by the text block and 3 not; 1 came with the game's number for them")
 -- Where the block is was told with the first line; it is told again after a while.
 NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 5
 Community(555601, ChatFrame2)

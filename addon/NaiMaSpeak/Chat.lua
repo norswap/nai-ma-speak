@@ -437,16 +437,22 @@ local function MayRepeat(frame)
     return goesOn
 end
 
--- The lines the game kept from addons, by whether the text block could show them, for
--- /tr /probe.
+-- The lines the game kept from addons, by whether the text block could show them, and
+-- how many came with the game's lineID to read, by which they could be told apart: the
+-- game's chat code hands a window a chat event's values after the line. For /tr /probe.
 local kept = { [true] = 0, [false] = 0 }
+local numbered = 0
+local function Numbered(eventArgs)
+    local ok, lineID = pcall(function() return eventArgs[11] end)
+    return ok and not ns.IsSecret(lineID) and type(lineID) == "number"
+end
 
 -- Sends a line of a chat window that the game keeps from addons: the text block shows
 -- all of it, as the window words it, for a line that is one hole. Which kind of line it
 -- is and who said it cannot be told here; the companion parts it. Kind 2 is such a line
 -- that may repeat the one before. Without the text block the line says that it is
 -- hidden, once for all the windows that show it.
-local function SendKept(frame, text, r, g, b)
+local function SendKept(frame, text, r, g, b, eventArgs)
     local again = MayRepeat(frame)
     local color, own = ns.Hex(r, g, b), NextNumber()
     -- An error here would stop the strip when it repeats the line.
@@ -455,6 +461,7 @@ local function SendKept(frame, text, r, g, b)
     local held = ok and shown == true
     if again and not held then return end
     kept[held] = kept[held] + 1
+    if Numbered(eventArgs) then numbered = numbered + 1 end
     local line = Line(held and (again and "2" or "1") or "0", "", held and HOLE or HIDDEN, color, "", own)
     ns.SendToStrip(line)
     ns.RepeatOnStrip(function()
@@ -463,10 +470,10 @@ local function SendKept(frame, text, r, g, b)
     end)
 end
 
-local function Mirror(frame, text, r, g, b)
+local function Mirror(frame, text, r, g, b, _, _, _, _, eventArgs)
     if not ns.db or not Copied(frame) then return end
     r, g, b = Known(r), Known(g), Known(b)
-    if ns.IsSecret(text) then return SendKept(frame, text, r, g, b) end
+    if ns.IsSecret(text) then return SendKept(frame, text, r, g, b, eventArgs) end
     if type(text) ~= "string" then return end
     local again = WhisperAgain(text)
     if again == nil then again = Repeated(frame, text) end
@@ -611,14 +618,15 @@ function ns.DemoKept()
 end
 
 -- Runs Mirror for tests, and behind the hook where an error must not reach the chat window.
-function ns.MirrorLine(frame, text, r, g, b)
-    local ok, problem = pcall(Mirror, frame, text, r, g, b)
+function ns.MirrorLine(...)
+    local ok, problem = pcall(Mirror, ...)
     if not ok then ns.mirrorSource = "failed: " .. tostring(problem) end
 end
 
 -- How the lines the game kept from addons have fared, for /tr /probe.
 function ns.KeptLines()
-    return "Lines hidden from addons: " .. kept[true] .. " shown by the text block and " .. kept[false] .. " not"
+    return "Lines hidden from addons: " .. kept[true] .. " shown by the text block and " .. kept[false] .. " not; "
+        .. numbered .. " came with the game's number for them"
 end
 
 -- Runs before a chat window words and adds the line, so Mirror finds it
