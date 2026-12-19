@@ -254,6 +254,8 @@ pub struct CompanionApp {
     /// the text it began, and how far the overlay was scrolled. The view stays on it
     /// when lines above it are dropped, added or worded anew.
     held: Option<(LineKey, f32, f32)>,
+    /// How far down its text the overlay's view was put to end at the last line.
+    bottom: f32,
     /// Where the overlay is on screen while it is shown and lets the pointer through,
     /// and where its scroll bar can be grabbed, for `mouse`; and whether the pointer is
     /// over the overlay, which `mouse` tells.
@@ -607,6 +609,7 @@ impl CompanionApp {
             bar_grab: 0.0,
             bar_scroll: None,
             held: None,
+            bottom: 0.0,
             places,
             hovered: false,
             tab: Tab::Backend,
@@ -2184,6 +2187,7 @@ impl CompanionApp {
         let bar_scroll = self.bar_scroll.take();
         let hovered = self.hovered;
         let held = self.held;
+        let mut bottom = self.bottom;
         let (mut bar, mut bar_zone, mut hold, mut scale, mut real_size) = (None, None, None, 1.0, None);
         let pill = self.reply_pill(ctx);
         let lines: Vec<&OverlayLine> = self.lines_of(&self.character).collect();
@@ -2250,6 +2254,16 @@ impl CompanionApp {
                         area = area.vertical_scroll_offset(offset + now - was);
                     }
                 }
+                // A view at the last line stays there, but egui moves it only once the
+                // frame is drawn: where a line above the view grew, as when its translation
+                // came, that frame showed all the lines a row too low. So the view is put
+                // at the end here, when the end has moved.
+                let space = (room - height - SHADOW).max(0.0);
+                let end = (height - room).max(0.0);
+                if held.is_none() && wheel_steps == 0.0 && bar_scroll.is_none() && end != bottom {
+                    area = area.vertical_scroll_offset(end);
+                }
+                bottom = end;
                 let scrolled = area.show(ui, |ui| {
                     // Chat lines sit tight together and fill the window from the bottom up.
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -2260,7 +2274,7 @@ impl CompanionApp {
                     if let Some(up) = bar_scroll {
                         ui.scroll_with_delta(egui::vec2(0.0, up));
                     }
-                    ui.add_space((room - height - SHADOW).max(0.0));
+                    ui.add_space(space);
                     for galley in laid.iter().flat_map(|(_, _, galleys)| galleys) {
                         let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                         // The game draws chat with a dark shadow one step down and right.
@@ -2330,6 +2344,7 @@ impl CompanionApp {
         self.overlay_off = off;
         self.bar = bar;
         self.held = hold;
+        self.bottom = bottom;
         *self.places.lock().unwrap() = crate::mouse::Places { overlay: on_screen, bar: bar_zone, scale };
     }
 }
