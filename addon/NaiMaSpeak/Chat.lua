@@ -234,21 +234,25 @@ end
 
 ns.Markup, ns.Plain, ns.MarkupIndex = Markup, Plain, MarkupIndex
 
--- The chat lines whose event has been seen, by the game's lineID: the message's
--- plain text if it has Chinese, false if not. By this the message is found in
--- the line a window words around it. Forgets the oldest beyond KEEP.
-local KEEP = 300
-local handled, order, first = {}, {}, 1
-
-local function Remember(lineID, value)
-    handled[lineID] = value
-    order[#order + 1] = lineID
-    if #order - first >= KEEP then
-        handled[order[first]] = nil
-        order[first] = nil
-        first = first + 1
+-- A table that forgets its oldest keys beyond `keep`, and the function that sets one.
+local function Ring(keep)
+    local values, order, first, last = {}, {}, 1, 0
+    return values, function(key, value)
+        values[key] = value
+        last = last + 1
+        order[last] = key
+        if last - first >= keep then
+            values[order[first]] = nil
+            order[first] = nil
+            first = first + 1
+        end
     end
 end
+
+-- The chat lines whose event has been seen, by the game's lineID: the message's
+-- plain text if it has Chinese, false if not. By this the message is found in
+-- the line a window words around it.
+local handled, Remember = Ring(300)
 
 -- The color the game gives a kind of line, as the player set it up.
 local function LineColor(event, channelIndex)
@@ -392,7 +396,9 @@ end
 
 -- Every chat window that shows a line is handed it, one after the other in the same
 -- instant, and the overlay shows it once. A text is counted by window: one that a window
--- gives no more often than another window already has is its copy of a line sent.
+-- gives no more often than another window already has is its copy of a line sent. Lines
+-- that read the same at another moment, or twice in one window, are lines of their own;
+-- and two messages of player chat never read the same, for the lineID in the speaker's link.
 local instant, given
 local function Repeated(frame, text)
     local now = GetTime()
@@ -402,6 +408,19 @@ local function Repeated(frame, text)
     times[frame] = (times[frame] or 0) + 1
     if times[frame] <= times.most then return true end
     times.most = times[frame]
+    return false
+end
+
+-- A whisper may be shown twice at once, in a chat window and in a tab of its own, which
+-- words it a little differently at times; and when the player moves a conversation to a
+-- tab of its own, the game adds its past lines to that tab. The speaker's link in a
+-- whisper's line holds the game's lineID for it, and by that a whisper is sent once.
+local whispers, Whispered = Ring(500)
+local function WhisperAgain(text)
+    local lineID = text:match("|HB?N?player:[^ ]-:(%d+):B?N?_?WHISPER[:|]")
+    if not lineID then return nil end
+    if whispers[lineID] then return true end
+    Whispered(lineID, true)
     return false
 end
 
@@ -448,7 +467,10 @@ local function Mirror(frame, text, r, g, b)
     if not ns.db or not Copied(frame) then return end
     r, g, b = Known(r), Known(g), Known(b)
     if ns.IsSecret(text) then return SendKept(frame, text, r, g, b) end
-    if type(text) ~= "string" or Repeated(frame, text) then return end
+    if type(text) ~= "string" then return end
+    local again = WhisperAgain(text)
+    if again == nil then again = Repeated(frame, text) end
+    if again then return end
     SendShown(text, r, g, b)
     ns.NoteLinks(text)
 end

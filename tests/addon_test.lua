@@ -204,6 +204,24 @@ clock = clock + 1
 ChatFrame3:AddMessage("You receive loot: [Linen Cloth].", 1, 1, 0)
 Check("the same text a moment later is another line", Frames(), { "0 |  | You receive loot: [Linen Cloth]. | ffff00 | " })
 
+-- A whisper shown both in a chat window and in a tab of its own, which words it with an
+-- icon after the name; later the game adds the conversation's lines to a tab again.
+local function Whisper(window, id, text, icon)
+    window:AddMessage("|Hplayer:Bob-Realm:" .. id .. ":WHISPER:BOB-REALM|h[Bob]|h" .. (icon or "") .. " whispers: " .. text, 1, 0.5, 1)
+end
+Whisper(ChatFrame1, 7001, "hi")
+Whisper(ChatFrame3, 7001, "hi", " |A:friendslist-recentallies-yellow:11:11|a")
+ChatFrame1:AddMessage("To |HBNplayer:|Kq5|k:31:7002:BN_WHISPER:|Kq5|k|h[|Kq5|k]|h: on my way", 0, 1, 0.96)
+ChatFrame3:AddMessage("To |HBNplayer:|Kq5|k:31:7002:BN_WHISPER:|Kq5|k|h[|Kq5|k]|h: on my way", 0, 1, 0.96)
+clock = clock + 60
+Whisper(ChatFrame3, 7001, "hi")
+Whisper(ChatFrame3, 7003, "hi")
+Whisper(ChatFrame3, 7004, "hi")
+Check("a whisper is sent once however many windows show it and whenever, and another that reads the same is another line", Frames(), {
+    "0 |  | [Bob] whispers: hi | ff80ff | Bob",
+    "0 |  | To [(hidden from addons)]: on my way | 00fff5 | \n0 |  | [Bob] whispers: hi | ff80ff | Bob\n0 |  | [Bob] whispers: hi | ff80ff | Bob",
+})
+
 NaiMaSpeakDB.allLines = false
 Chat("CHAT_MSG_SAY", "plain")
 Chat("CHAT_MSG_SAY", "缺坦")
