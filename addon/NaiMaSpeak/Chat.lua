@@ -562,14 +562,14 @@ end
 -- Made-up lines as a chat window words them, each with its color, for trying the way
 -- chat takes while the game keeps it from addons, away from a battleground: a whisper
 -- got and one sent, an emote, a line with two of the game's icons (one as high as the
--- text, one higher), a line of the greatest length chat allows, and one that two chat
--- windows show.
+-- text, and one higher, with a row of text above it and one below), a line of the
+-- greatest length chat allows, and one that two chat windows show.
 local KEPT_DEMO = {
     { "[月光 小賊] whispers: 你在哪 快來旗子這裡", 1, 0.5, 1 },
     { "To [月光 小賊]: 馬上到 等我一下", 1, 0.5, 1 },
     { "You wave at 月光 小賊.", 1, 0.5, 0.25 },
     { "[Instance] [奶茶 半糖-暗影之月]: |TInterface\\TargetingFrame\\UI-RaidTargetingIcon_8:0|t 集合打旗 "
-        .. "|TInterface\\ChatFrame\\UI-ChatIcon-ArmoryChat:14:14:0:0:16:16:0:16:0:16|t 別在路上打架", 1, 0.5, 0 },
+        .. "|TInterface\\ChatFrame\\UI-ChatIcon-ArmoryChat:14:14:0:0:16:16:0:16:0:16|t 別在路上打架 大家跟好隊長 不要單獨行動", 1, 0.5, 0 },
     { "[Instance Leader] [奶茶 半糖-暗影之月]: " .. ("stay with the flag carrier and call incoming. "):rep(6):sub(1, 248) .. ", done.", 1, 0.28, 0.04 },
     { "[Guild] [阿肥 不怕痛]: 打完來公會副本嗎", 0.25, 1, 0.25, true },
 }

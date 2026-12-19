@@ -19,6 +19,11 @@
 //! Around the text the game's own picture shows, right up to the glyphs, and a shape in
 //! it may pass for a glyph; only what reads as all of that, from start to end, is taken
 //! for the block's text.
+//!
+//! The game draws an icon that is in the text (a raid marker, say) as a picture among
+//! the glyphs. What is no glyph is passed over, and the text read without it; so is a
+//! glyph with something drawn over it, the mouse pointer or an icon higher than its row.
+//! The reading with the most characters is therefore the best one of a text.
 
 use crate::markup::HOLE;
 use xcap::image::RgbaImage;
@@ -73,7 +78,9 @@ impl Picture<'_> {
 
     /// The character whose glyph has its corner here: U+FFFD for one the font does not
     /// have, which it draws with every bit lit and no check bit, and none where the check
-    /// bits do not fit, which is no glyph, or one with something drawn over it.
+    /// bits do not fit, which is no glyph, or one with something drawn over it. Any lit
+    /// shape larger than a glyph has every bit lit too, so for U+FFFD the gap beside the
+    /// bits has to be dark as well.
     fn glyph(&self, x: i64, y: i64) -> Option<char> {
         let s = self.size;
         let bit = |column: i64, row: i64| self.block(x + (1 + column) * s, y + row * s);
@@ -81,26 +88,42 @@ impl Picture<'_> {
         let code = bits.fold(0, |code, (column, row)| code << 1 | bit(column, row) as u32);
         let checks: Vec<bool> = (0..4).map(|column| bit(column, 4)).collect();
         if code == 0xFFFF && checks.iter().all(|lit| !lit) {
-            return Some(char::REPLACEMENT_CHARACTER);
+            return (0..4).all(|row| !bit(4, row)).then_some(char::REPLACEMENT_CHARACTER);
         }
         let in_font = matches!(code, 0x20..=0x7E | 0xA0..=0xD7FF | 0xE000..=0xFFFD);
         char::from_u32(code).filter(|_| in_font && checks == [check(code >> 8), check(code & 0xFF)].concat())
     }
 
-    /// The row of glyphs that starts here, and whether it is full: no further glyph
-    /// would fit in the picture. The game sets glyphs a little further apart than the
-    /// font asks, so each next one is looked for by its bar; every character has one, a
-    /// space too. The row ends at what is no glyph: past a row that is not full, the
-    /// game's own picture may show.
-    fn row(&self, mut x: i64, y: i64) -> (String, bool) {
-        let (mut text, mut step) = (String::new(), 0);
-        while let Some(glyph) = self.glyph(x, y) {
+    /// The leftmost of these places where a glyph has its corner, and its character.
+    fn glyph_among(&self, mut places: impl Iterator<Item = i64>, y: i64) -> Option<(i64, char)> {
+        places.find_map(|x| Some((x, self.glyph(x, y).filter(|_| self.bar(x, y))?)))
+    }
+
+    /// The first glyph from here on to the right, past what is no glyph: an icon, or
+    /// something drawn over the text. Not U+FFFD, which has no check bit to tell it by:
+    /// a lit shape that ends at a glyph's bar looks the same.
+    fn glyph_past(&self, from: i64, y: i64) -> Option<(i64, char)> {
+        let places = (from..self.img.width() as i64).filter(|x| self.glyph(*x, y) != Some(char::REPLACEMENT_CHARACTER));
+        self.glyph_among(places, y)
+    }
+
+    /// The row of glyphs that starts here or further right, and whether it is full: no
+    /// further glyph would fit in the picture. The game sets glyphs a little further
+    /// apart than the font asks, so each next one is looked for by its bar; every
+    /// character has one, a space too. Where none follows at once, the next one further
+    /// right does. The block is black as far as it goes beside a row that is not full.
+    fn row(&self, x: i64, y: i64) -> (String, bool) {
+        let s = self.size;
+        let (mut text, mut step, mut last) = (String::new(), 0, x);
+        let mut found = self.glyph_among(x..=x, y).or_else(|| self.glyph_past(x + 1, y));
+        while let Some((at, glyph)) = found {
             text.push(glyph);
-            let next = (x + 6 * self.size..=x + 7 * self.size).find(|next| self.bar(*next, y) && self.glyph(*next, y).is_some());
-            let Some(next) = next else { break };
-            (step, x) = (next - x, next);
+            last = at;
+            let next = self.glyph_among(at + 6 * s..=at + 7 * s, y);
+            step = next.map_or(step, |(next, _)| next - at);
+            found = next.or_else(|| self.glyph_past(at + 7 * s + 1, y));
         }
-        (text, step > 0 && x + 2 * step > self.img.width() as i64)
+        (text, step > 0 && last + 2 * step > self.img.width() as i64)
     }
 
     /// The text whose first glyph has its corner here, its rows joined. The game wraps a
@@ -108,7 +131,9 @@ impl Picture<'_> {
     /// row ends and the next starts with Latin letters, digits or punctuation, which the
     /// game only parts at a space; unless the row is full of them, with no space: that is
     /// a word longer than a row, which the game parts where the row ends. Chinese it
-    /// parts anywhere.
+    /// parts anywhere. The text ends with its end character: under its last row the
+    /// game's own picture shows. A next row starts under this one, or further right
+    /// where an icon comes first in it.
     fn text(&self, x: i64, mut y: i64) -> String {
         let mut text = String::new();
         let mut word = false; // the row before was one unbroken stretch of a longer word
@@ -120,7 +145,12 @@ impl Picture<'_> {
             }
             word = full && row.chars().all(|c| c.is_ascii_graphic());
             text.push_str(&row);
-            match (y + 5 * self.size + 1..=y + 8 * self.size).find(|next| self.bar(x, *next)) {
+            if row.contains(END) {
+                return text;
+            }
+            let under = y + 5 * self.size + 1..=y + 8 * self.size;
+            let below = under.clone().find(|next| self.glyph_among(x..=x, *next).is_some());
+            match below.or_else(|| under.clone().find(|next| self.glyph_past(x + 1, *next).is_some())) {
                 Some(next) => y = next,
                 None => return text,
             }
@@ -243,17 +273,65 @@ mod tests {
         assert_eq!(read_rows(&drawn, 2, (0, 0), 128).map(|shown| shown.parts), Some(vec!["a\u{fffd}b".to_string()]));
     }
 
-    /// Something drawn over a glyph, the mouse pointer say: the text is not read until
-    /// it is whole again.
+    /// Something of the given color drawn over the picture.
+    fn cover(img: &mut RgbaImage, x: std::ops::Range<u32>, y: std::ops::Range<u32>, color: [u8; 3]) {
+        x.for_each(|x| y.clone().for_each(|y| img.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]))));
+    }
+
+    /// Something drawn over a glyph, the mouse pointer say: the text is read without that
+    /// character, and so is shorter than when it is whole.
     #[test]
-    fn reads_no_text_with_something_over_it() {
+    fn reads_a_text_without_what_something_is_drawn_over() {
+        let drawn = rows(7, &["abc"]);
+        let mut img = paint(&drawn.iter().map(String::as_str).collect::<Vec<_>>(), 2, (0, 0), 128);
+        assert_eq!(read(&img, 2).map(|shown| shown.parts), Some(vec!["abc".to_string()]));
+        // Over the b's bits, its bar left alone.
+        cover(&mut img, 6 * 13 + 2..6 * 13 + 12, 0..10, [200, 200, 0]);
+        assert_eq!(read(&img, 2).map(|shown| shown.parts), Some(vec!["ac".to_string()]));
+    }
+
+    /// The game draws an icon in the text as a picture among the glyphs, as wide as it
+    /// likes: the text is read without it, wherever in a row it is.
+    #[test]
+    fn reads_a_text_around_its_icons() {
+        for size in [1, 2, 3] {
+            let cell = 6 * size + 1;
+            let start = format!("{START}{}{HOLE}inc ", short(7));
+            let mut img = RgbaImage::from_pixel(20 * cell + 2, 120, Rgba([0, 0, 0, 255]));
+            // An icon after "inc ", 9 blocks wide where a glyph takes 6; then one that
+            // starts the second row, and one that ends it.
+            let after = start.chars().count() as u32 * cell;
+            draw(&mut img, &[&start], size, (0, 0), 128);
+            cover(&mut img, after..after + 9 * size, 0..6 * size, [250, 220, 40]);
+            draw(&mut img, &["west 集合"], size, (after + 9 * size + 1, 0), 128);
+            cover(&mut img, 0..6 * size, 6 * size..12 * size, [200, 30, 30]);
+            draw(&mut img, &["打旗 now"], size, (cell, 6 * size), 128);
+            cover(&mut img, 8 * cell..8 * cell + 6 * size, 6 * size..12 * size, [200, 30, 30]);
+            draw(&mut img, &["gogo\u{fffb}"], size, (0, 12 * size), 128);
+            let wanted = "inc west 集合打旗 now gogo";
+            assert_eq!(read(&img, size).map(|shown| shown.parts), Some(vec![wanted.to_string()]), "size {size}");
+        }
+    }
+
+    /// An icon higher than its row lies over the rows above and below it: the glyphs
+    /// under it are lost with it, and the rest is read.
+    #[test]
+    fn reads_what_is_left_around_an_icon_higher_than_its_row() {
+        let rows = [format!("{START}{}{HOLE}abcdefgh", short(7)), "ijklmnop rst".to_string(), "uvwxyz 0123\u{fffb}".to_string()];
+        let mut img = paint(&rows.iter().map(String::as_str).collect::<Vec<_>>(), 2, (0, 0), 128);
+        // In the second row in place of its space, and 8 pixels over each of the others:
+        // over the d above and the 1 below.
+        cover(&mut img, 8 * 13..9 * 13, 4..32, [40, 200, 90]);
+        assert_eq!(read(&img, 2).map(|shown| shown.parts), Some(vec!["abcefgh ijklmnoprst uvwxyz 023".to_string()]));
+    }
+
+    /// Under the text's last row the game's own picture shows, and is not read on.
+    #[test]
+    fn reads_no_further_than_the_end() {
         let drawn = rows(7, &["ab"]);
         let mut img = paint(&drawn.iter().map(String::as_str).collect::<Vec<_>>(), 2, (0, 0), 128);
-        assert!(read(&img, 2).is_some());
-        // Over the b's bits, its bar left alone.
-        let x = 6 * 13;
-        (2..12).for_each(|dx| (0..10).for_each(|dy| img.put_pixel(x + dx, dy, Rgba([200, 200, 0, 255]))));
-        assert_eq!(read(&img, 2), None);
+        draw(&mut img, &["   xyz"], 2, (0, 12), 200);
+        assert_eq!(read(&img, 2).map(|shown| shown.parts), Some(vec!["ab".to_string()]));
     }
 
     /// The block's text is as high as its rows and no higher, with the game's picture

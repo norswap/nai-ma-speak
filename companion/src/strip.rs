@@ -528,6 +528,14 @@ impl Chat {
         Some((line.clone(), *handling))
     }
 
+    /// Whether a reading of the text block tells more than was read for its line before.
+    /// The block shows a line the same each time, and a reading leaves out what something
+    /// was drawn over just then: the one with the most characters is the best.
+    fn news(&self, shown: &block::Shown) -> bool {
+        let length = |parts: &[String]| parts.iter().map(|part| part.chars().count()).sum::<usize>();
+        self.filled.get(&shown.number).is_none_or(|had| length(had) < length(&shown.parts))
+    }
+
     /// Whether a line had waits for what the text block shows for it.
     fn misses(&self, number: u64) -> bool {
         self.had.get(&number).is_some_and(|(line, _)| line.has_holes())
@@ -689,7 +697,7 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
             let place = format!("on screen {} at {},{}", index + 1, lock.x, lock.y);
             // Finding the strip takes its three sync blocks; reading it takes every block.
             let Look { decoded, seen, shown } = read_locked(monitor, lock, text_block);
-            if let Some(shown) = shown.filter(|shown| chat.filled.get(&shown.number) != Some(&shown.parts)) {
+            if let Some(shown) = shown.filter(|shown| chat.news(shown)) {
                 let missing = chat.misses(shown.number);
                 // The log names the line and counts; never the chat.
                 crate::diag::log(format!("text block: read {} parts for line {}, which {}", shown.parts.len(), shown.number, if missing { "they fill" } else { "has not come or misses no text" }));
@@ -833,6 +841,14 @@ mod tests {
         assert_eq!(strip_line(&mut chat, "1\t[Party] [Nors Darkraven]: \t副本缺補\tffffff\tNors Darkraven\t10").as_deref(), Some("[Party] [Nors Darkraven]: 副本缺補"));
         assert_eq!(strip_line(&mut chat, &hidden(1, 10)), None);
         assert_eq!(strip_line(&mut chat, "T\t\t缺坦\tffffff").as_deref(), Some("缺坦"), "a line asked for has no number and is always shown");
+        // The mouse pointer over the text block hides some of it from one reading.
+        let reading = |text: &str| block::Shown { number: 12, parts: vec![text.to_string()] };
+        assert!(chat.news(&reading("[Guild] [Nors Darkraven]: 集打旗")));
+        strip_line(&mut chat, &hidden(1, 12));
+        block_text(&mut chat, 12, "[Guild] [Nors Darkraven]: 集打旗");
+        assert!(!chat.news(&reading("[Guild] [Nors Darkraven]: 集打旗")) && !chat.news(&reading("[Guild] [Nors Darkraven]: 集打")));
+        assert!(chat.news(&reading("[Guild] [Nors Darkraven]: 集合打旗")));
+        assert_eq!(block_text(&mut chat, 12, "[Guild] [Nors Darkraven]: 集合打旗"), ["[Guild] [Nors Darkraven]: 集合打旗"], "the fuller reading takes its place");
     }
 
     /// Two chat windows that show the same hidden line each send it; the addon cannot
