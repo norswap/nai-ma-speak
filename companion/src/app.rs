@@ -12,7 +12,7 @@ use crate::worker::{Awaiting, Job, UiEvent, UiSender};
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, RichText, TextFormat, ViewportBuilder, ViewportCommand, ViewportId};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -204,9 +204,12 @@ pub struct CompanionApp {
     /// The overlay's lines changed since the backlog file was written, and when it was.
     backlog_changed: bool,
     backlog_written: Instant,
-    /// Chinese player names and what they are in English; `None` once asked for and
-    /// until answered, or when there was nothing to add.
+    /// Chinese player names and what they are in English, `None` when there was nothing
+    /// to add: kept from one run to the next. Then the service that said so, and the
+    /// names asked for in this run.
     names: HashMap<String, Option<String>>,
+    names_by: Backend,
+    asked: HashSet<String>,
     /// The tab the overlay was anchored to before anchoring was turned off.
     last_anchor: Option<String>,
     /// The settings as last written to the file, and as they were when the companion
@@ -566,6 +569,7 @@ impl CompanionApp {
         name_release(&mut draft);
         let overlay_start = egui::pos2(draft.overlay_x, draft.overlay_y);
         let lines: VecDeque<OverlayLine> = backlog::load(draft.restore_minutes).into_iter().map(OverlayLine::restored).collect();
+        let named = backlog::load_names();
         Self {
             config,
             events,
@@ -583,7 +587,9 @@ impl CompanionApp {
             passes: crate::diag::Passes::new(),
             backlog_changed: false,
             backlog_written: Instant::now(),
-            names: HashMap::new(),
+            names: named.names,
+            names_by: named.by,
+            asked: HashSet::new(),
             last_anchor: None,
             saved: draft.clone(),
             opened: draft.clone(),
@@ -721,6 +727,7 @@ impl CompanionApp {
     fn write_backlog(&mut self) {
         let kept: Vec<backlog::Kept> = self.lines.iter().map(OverlayLine::kept).collect();
         backlog::save(&kept);
+        backlog::save_names(self.names_by, &self.names, self.lines.iter().map(|line| line.line.speaker.as_str()));
         self.backlog_changed = false;
         self.backlog_written = Instant::now();
     }
@@ -778,6 +785,7 @@ impl CompanionApp {
                     let english = Some(english).filter(|english| !english.is_empty() && *english != name);
                     self.names.insert(name, english);
                     self.font_texture_stale = true;
+                    self.backlog_changed = true;
                 }
                 UiEvent::Failed { id } => {
                     if let Some(line) = self.lines.iter_mut().rev().find(|line| line.id == id) {
@@ -954,15 +962,20 @@ impl CompanionApp {
         }
     }
 
-    /// With names translated, asks for each Chinese speaker's name once.
+    /// With names translated, asks for each Chinese speaker's name once, and again of
+    /// another service once that is the one in use.
     fn ask_for_names(&mut self) {
         if !self.draft.translate_names {
             return;
         }
+        if self.names_by != self.saved.backend {
+            self.names_by = self.saved.backend;
+            self.names.clear();
+            self.asked.clear();
+        }
         for line in &self.lines {
             let name = &line.line.speaker;
-            if crate::text::has_chinese(name) && !self.names.contains_key(name) {
-                self.names.insert(name.clone(), None);
+            if crate::text::has_chinese(name) && !self.names.contains_key(name) && self.asked.insert(name.clone()) {
                 let _ = self.interactive.send(Job::Name { name: name.clone() });
             }
         }
