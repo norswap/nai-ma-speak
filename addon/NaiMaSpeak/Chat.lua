@@ -415,19 +415,29 @@ end
 -- words it a little differently at times; and when the player moves a conversation to a
 -- tab of its own, the game adds its past lines to that tab. The speaker's link in a
 -- whisper's line holds the game's lineID for it, and by that a whisper is sent once.
-local whispers, Whispered = Ring(500)
-local function WhisperAgain(text)
-    local lineID = text:match("|HB?N?player:[^ ]-:(%d+):B?N?_?WHISPER[:|]")
-    if not lineID then return nil end
-    if whispers[lineID] then return true end
-    Whispered(lineID, true)
+local sent, Sent = Ring(500)
+local function SentBefore(lineID)
+    if sent[lineID] then return true end
+    Sent(lineID, true)
     return false
 end
+local function WhisperAgain(text)
+    local lineID = text:match("|HB?N?player:[^ ]-:(%d+):B?N?_?WHISPER[:|]")
+    return lineID and SentBefore(tonumber(lineID))
+end
 
--- A line the game keeps from addons cannot be compared with another. One that follows
--- such a line of the same instant, from a window that has given none since that run of
--- lines began, may be this window's copy of the one before: the companion, which reads
--- both, drops it if so.
+-- The game's lineID for a line it keeps from addons, where that can be read: the game's
+-- chat code hands a window a chat event's values after the line, and what a player
+-- wrote comes with its lineID to read there. An announcement comes with none.
+local function KeptLineID(eventArgs)
+    local ok, lineID = pcall(function() return eventArgs[11] end)
+    if ok and not ns.IsSecret(lineID) and type(lineID) == "number" then return lineID end
+end
+
+-- A line the game keeps from addons cannot be compared with another. One without a
+-- lineID that follows such a line of the same instant, from a window that has given none
+-- since that run of lines began, may be this window's copy of the one before: the
+-- companion, which reads both, drops it if so.
 local run = {} -- the windows of the run, when it was and the number of its last line
 local function MayRepeat(frame)
     local now = GetTime()
@@ -438,22 +448,23 @@ local function MayRepeat(frame)
 end
 
 -- The lines the game kept from addons, by whether the text block could show them, and
--- how many came with the game's lineID to read, by which they could be told apart: the
--- game's chat code hands a window a chat event's values after the line. For /tr /probe.
+-- how many more were left out as another window's copy, by their lineID. For /tr /probe.
 local kept = { [true] = 0, [false] = 0 }
-local numbered = 0
-local function Numbered(eventArgs)
-    local ok, lineID = pcall(function() return eventArgs[11] end)
-    return ok and not ns.IsSecret(lineID) and type(lineID) == "number"
-end
+local copies = 0
 
 -- Sends a line of a chat window that the game keeps from addons: the text block shows
 -- all of it, as the window words it, for a line that is one hole. Which kind of line it
--- is and who said it cannot be told here; the companion parts it. Kind 2 is such a line
--- that may repeat the one before. Without the text block the line says that it is
--- hidden, once for all the windows that show it.
+-- is and who said it cannot be told here; the companion parts it. A line with a lineID
+-- is sent once, like a whisper. Kind 2 is a line without one that may repeat the one
+-- before. Without the text block the line says that it is hidden, once for all the
+-- windows that show it.
 local function SendKept(frame, text, r, g, b, eventArgs)
-    local again = MayRepeat(frame)
+    local lineID = KeptLineID(eventArgs)
+    if lineID and SentBefore(lineID) then
+        copies = copies + 1
+        return
+    end
+    local again = not lineID and MayRepeat(frame)
     local color, own = ns.Hex(r, g, b), NextNumber()
     -- An error here would stop the strip when it repeats the line.
     local function InBlock() return ns.ShowInBlock(own, text) end
@@ -461,7 +472,6 @@ local function SendKept(frame, text, r, g, b, eventArgs)
     local held = ok and shown == true
     if again and not held then return end
     kept[held] = kept[held] + 1
-    if Numbered(eventArgs) then numbered = numbered + 1 end
     local line = Line(held and (again and "2" or "1") or "0", "", held and HOLE or HIDDEN, color, "", own)
     ns.SendToStrip(line)
     ns.RepeatOnStrip(function()
@@ -592,9 +602,10 @@ end
 -- chat takes while the game keeps it from addons, away from a battleground: a whisper
 -- got and one sent, an emote, a line with two of the game's icons (one as high as the
 -- text, and one higher, with a row of text above it and one below), a line of the
--- greatest length chat allows, and one that two chat windows show.
+-- greatest length chat allows, and one that two chat windows show. The whisper is shown
+-- by two windows as well, and comes with a lineID, as what a player writes does.
 local KEPT_DEMO = {
-    { "[月光 小賊] whispers: 你在哪 快來旗子這裡", 1, 0.5, 1 },
+    { "[月光 小賊] whispers: 你在哪 快來旗子這裡", 1, 0.5, 1, true, true },
     { "To [月光 小賊]: 馬上到 等我一下", 1, 0.5, 1 },
     { "You wave at 月光 小賊.", 1, 0.5, 0.25 },
     { "[Instance] [奶茶 半糖-暗影之月]: |TInterface\\TargetingFrame\\UI-RaidTargetingIcon_8:0|t 集合打旗 "
@@ -609,10 +620,15 @@ function ns.DemoKept()
     local window, other = {}, {}
     for i, line in ipairs(KEPT_DEMO) do
         C_Timer.After((i - 1) * DEMO_GAP, function()
-            local text, r, g, b, twice = unpack(line, 1, 5)
+            local text, r, g, b, twice, numbered = unpack(line, 1, 6)
             text = Stamp() .. text
-            SendKept(window, text, r, g, b)
-            if twice then SendKept(other, text, r, g, b) end
+            local eventArgs
+            if numbered then
+                demoID = demoID + 1
+                eventArgs = { [11] = demoID }
+            end
+            SendKept(window, text, r, g, b, eventArgs)
+            if twice then SendKept(other, text, r, g, b, eventArgs) end
         end)
     end
 end
@@ -626,7 +642,7 @@ end
 -- How the lines the game kept from addons have fared, for /tr /probe.
 function ns.KeptLines()
     return "Lines hidden from addons: " .. kept[true] .. " shown by the text block and " .. kept[false] .. " not; "
-        .. numbered .. " came with the game's number for them"
+        .. copies .. " more left out as copies, by the game's number for them"
 end
 
 -- Runs before a chat window words and adds the line, so Mirror finds it

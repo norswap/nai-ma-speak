@@ -330,7 +330,7 @@ NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 1
 ChatFrame2:AddMessage(SECRET, 1, 1, 0, 1, nil, nil, "CHAT_MSG_SAY", { SECRET, SECRET, [11] = SECRET })
 ChatFrame1:AddMessage(SECRET, 1, 1, 1)
 Check("of a chosen window's hidden lines too, and no other's", Numbered(), { "0 |  | (hidden from addons) | ffff00 | " })
-Check("the probe counts them", ns.KeptLines(), "Lines hidden from addons: 0 shown by the text block and 3 not; 0 came with the game's number for them")
+Check("the probe counts them", ns.KeptLines(), "Lines hidden from addons: 0 shown by the text block and 3 not; 0 more left out as copies, by the game's number for them")
 NaiMaSpeakDB.sourceWindow = ""
 numbered, frames = false, {}
 
@@ -376,16 +376,18 @@ Check("and the text block shows the token under the line's number", InBlock(), "
 -- line is one hole, and nothing is told of its kind or its speaker. It can be joined to
 -- other text, not read, so not compared either: one that follows a hidden line from
 -- another window may be that window's copy of it, and is marked (2) for the companion,
--- which reads both, to tell.
+-- which reads both, to tell. What a player wrote comes with the game's lineID to read: by
+-- that it is no copy of a line without one, and its own copy in another window is left out.
 setmetatable(SECRET, { __concat = function(a, b) return (a == SECRET and "?" or a) .. (b == SECRET and "?" or b) end })
 ChatFrame1:AddMessage(SECRET, 1, 0.5, 1)
 ChatFrame3:AddMessage(SECRET, 1, 0.5, 1)
 ChatFrame1:AddMessage(SECRET, SECRET, SECRET, SECRET)
 ChatFrame1:AddMessage("a line that can be read", 1, 1, 1)
 ChatFrame3:AddMessage(SECRET, 1, 1, 1)
-clock = clock + 1
-ChatFrame1:AddMessage(SECRET, 1, 1, 1, 1, nil, nil, "CHAT_MSG_SAY", { SECRET, SECRET, [11] = 9001 })
-Check("a hidden line is one hole, in the window's color if that is told, and marked where it may repeat the one before", Frames(), {
+local values = { SECRET, SECRET, [11] = 9001 }
+ChatFrame1:AddMessage(SECRET, 1, 1, 1, 1, nil, nil, "CHAT_MSG_SAY", values)
+ChatFrame3:AddMessage(SECRET, 1, 1, 1, 1, nil, nil, "CHAT_MSG_SAY", values)
+Check("a hidden line is one hole, in the window's color if that is told, marked where it may repeat the one before, and sent once by its lineID", Frames(), {
     "1 |  | " .. HOLE .. " | ff80ff | ",
     "2 |  | " .. HOLE .. " | ff80ff | \n1 |  | " .. HOLE .. " | ffffff | \n0 |  | a line that can be read | ffffff | \n"
         .. "1 |  | " .. HOLE .. " | ffffff | \n1 |  | " .. HOLE .. " | ffffff | ",
@@ -393,7 +395,7 @@ Check("a hidden line is one hole, in the window's color if that is told, and mar
 -- Of the lines waiting for the text block, the newest goes first.
 Check("which the text block fills with the line as the window words it", InBlock(),
     "// <number> / ? //\n// <number> / ? //\n// <number> / ? //\n// <number> / ? //\n// <number> / ? //")
-Check("and the probe counts them", ns.KeptLines(), "Lines hidden from addons: 5 shown by the text block and 3 not; 1 came with the game's number for them")
+Check("and the probe counts them", ns.KeptLines(), "Lines hidden from addons: 5 shown by the text block and 3 not; 1 more left out as copies, by the game's number for them")
 -- Where the block is was told with the first line; it is told again after a while.
 NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 5
 Community(555601, ChatFrame2)
@@ -406,9 +408,9 @@ NaiMaSpeakDB.sourceWindow = ""
 -- The made-up lines of /tr /hidden take the same way.
 SlashCmdList.NAIMASPEAK("/hidden")
 local demo = Frames()
-Check("/tr /hidden sends a whisper, then five more lines, the last of them from two windows",
-    { demo[1], #table.concat(demo, "\n"):gsub("[^\n]+", ""), demo[#demo]:match("\n(2 [^\n]*)$") },
-    { "1 |  | " .. HOLE .. " | ff80ff | ", 6, "2 |  | " .. HOLE .. " | 40ff40 | " })
+Check("/tr /hidden sends a whisper, once for the two windows that show it, then five more lines, the last of them from two windows",
+    { demo[1], #table.concat(demo, "\n"):gsub("[^\n]+", ""), demo[#demo]:match("\n(2 [^\n]*)$"), ns.KeptLines():match("(%d+) more") },
+    { "1 |  | " .. HOLE .. " | ff80ff | ", 6, "2 |  | " .. HOLE .. " | 40ff40 | ", "2" })
 local long = table.concat(blockShown, "\n"):match("%[Instance Leader%][^\n]*")
 Check("one of them as long as chat allows", { #long:match(": (.*)\239\191\187$"), long:sub(-11, -4) }, { 255, "g, done." })
 blockShown = {}
@@ -737,8 +739,8 @@ Check("the demo's lines reach the overlay as chat does", demo:match("^[^\n]*"),
     "1 | [1. General - Undercity] [奶茶 半糖]:  | 血色修道院 教堂 缺坦缺DD 有補 來的密我 | ffbfbf | 奶茶 半糖")
 Check("all of them, the one without Chinese too", select(2, demo:gsub("[^\n]+", "")), 12)
 Check("and are added to the chat window with their links", ChatFrame1.added[1][1]:match("|Haddon.*$"),
-    "|Haddon:NaiMaSpeak:T:1073741825|h|cff66ccff[T]|r|h|Haddon:NaiMaSpeak:E:1073741825|h|cff66ccff[?]|r|h"
-        .. "|Haddon:NaiMaSpeak:N:1073741825|h|cff66ccff[?N]|r|h")
+    "|Haddon:NaiMaSpeak:T:1073741826|h|cff66ccff[T]|r|h|Haddon:NaiMaSpeak:E:1073741826|h|cff66ccff[?]|r|h"
+        .. "|Haddon:NaiMaSpeak:N:1073741826|h|cff66ccff[?N]|r|h")
 
 -- The links panel ------------------------------------------------------------------------
 
