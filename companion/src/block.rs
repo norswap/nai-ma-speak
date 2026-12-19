@@ -26,6 +26,7 @@
 //! The reading with the most characters is therefore the best one of a text.
 
 use crate::markup::HOLE;
+use crate::text::is_chinese;
 use xcap::image::RgbaImage;
 
 /// What the text block shows: what goes in the holes of the chat line `number`, in order.
@@ -107,12 +108,12 @@ impl Picture<'_> {
         self.glyph_among(places, y)
     }
 
-    /// The row of glyphs that starts here or further right, and whether it is full: no
-    /// further glyph would fit in the picture. The game sets glyphs a little further
-    /// apart than the font asks, so each next one is looked for by its bar; every
-    /// character has one, a space too. Where none follows at once, the next one further
-    /// right does. The block is black as far as it goes beside a row that is not full.
-    fn row(&self, x: i64, y: i64) -> (String, bool) {
+    /// The row of glyphs that starts here or further right, and how many more glyphs it
+    /// had room for: the text is as far from the picture's right edge as from its left,
+    /// within two blocks. The game sets glyphs a little further apart than the font
+    /// asks, so each next one is looked for by its bar; every character has one, a space
+    /// too. Where none follows at once, the next one further right does.
+    fn row(&self, x: i64, y: i64) -> (String, i64) {
         let s = self.size;
         let (mut text, mut step, mut last) = (String::new(), 0, x);
         let mut found = self.glyph_among(x..=x, y).or_else(|| self.glyph_past(x + 1, y));
@@ -123,7 +124,16 @@ impl Picture<'_> {
             step = next.map_or(step, |(next, _)| next - at);
             found = next.or_else(|| self.glyph_past(at + 7 * s + 1, y));
         }
-        (text, step > 0 && last + 2 * step > self.img.width() as i64)
+        let step = if step > 0 { step } else { 6 * s + 1 };
+        (text, ((self.img.width() as i64 - x - 4 * s - last) / step).max(0))
+    }
+
+    /// How many characters a row starts with before the game may part it: it parts a
+    /// text at a space and between two Chinese characters.
+    fn unit(row: &str) -> i64 {
+        let chars: Vec<char> = row.chars().collect();
+        let parts = |at: &usize| chars[*at] == ' ' || is_chinese(chars[*at - 1]) && is_chinese(chars[*at]);
+        (1..chars.len()).find(parts).unwrap_or(chars.len()) as i64
     }
 
     /// The text whose first glyph has its corner here, its rows joined. The game wraps a
@@ -131,19 +141,26 @@ impl Picture<'_> {
     /// row ends and the next starts with Latin letters, digits or punctuation, which the
     /// game only parts at a space; unless the row is full of them, with no space: that is
     /// a word longer than a row, which the game parts where the row ends. Chinese it
-    /// parts anywhere. The text ends with its end character: under its last row the
-    /// game's own picture shows. A next row starts under this one, or further right
-    /// where an icon comes first in it.
+    /// parts anywhere, so there a space is only known to be missing where the row had
+    /// room for what the next row starts with: without a space the game would not have
+    /// wrapped. Where it had none, or an icon of whatever width starts the next row, a
+    /// space the text had is lost. The text ends with its end character: under its last
+    /// row the game's own picture shows. A next row starts under this one, or further
+    /// right where an icon comes first in it.
     fn text(&self, x: i64, mut y: i64) -> String {
         let mut text = String::new();
         let mut word = false; // the row before was one unbroken stretch of a longer word
+        let mut room = 0; // how many more glyphs the row before had room for
         loop {
-            let (row, full) = self.row(x, y);
-            let latin = |a: char, b: char| a.is_ascii_graphic() && b.is_ascii_graphic();
-            if !word && text.chars().last().zip(row.chars().next()).is_some_and(|(a, b)| latin(a, b)) {
+            let (row, left) = self.row(x, y);
+            let latin = |a: char, b: char| !word && a.is_ascii_graphic() && b.is_ascii_graphic();
+            let glyph_first = self.glyph_among(x..=x, y).is_some();
+            let fitted = |a: char| a != ' ' && glyph_first && Self::unit(&row) <= room;
+            if text.chars().last().zip(row.chars().next()).is_some_and(|(a, b)| latin(a, b) || fitted(a)) {
                 text.push(' ');
             }
-            word = full && row.chars().all(|c| c.is_ascii_graphic());
+            word = left == 0 && row.chars().all(|c| c.is_ascii_graphic());
+            room = left;
             text.push_str(&row);
             if row.contains(END) {
                 return text;
@@ -262,8 +279,8 @@ mod tests {
     #[test]
     fn joins_rows_and_puts_back_the_space_the_game_wrapped_at() {
         let start = format!("{START}{}{HOLE}need a tank", short(7));
-        let rows = [start.as_str(), "and two dps 今天晚上", "八点开团 pst", "now see", "wowhead.com/item=123", "45/thunderfury now\u{fffb}"];
-        let wanted = "need a tank and two dps 今天晚上八点开团 pst now see wowhead.com/item=12345/thunderfury now";
+        let rows = [start.as_str(), "and two dps 今天晚上八点开团", "打副本 pst", "now see", "wowhead.com/item=123", "45/thunderfury now\u{fffb}"];
+        let wanted = "need a tank and two dps 今天晚上八点开团打副本 pst now see wowhead.com/item=12345/thunderfury now";
         assert_eq!(read(&paint(&rows, 2, (3, 3), 128), 2).map(|shown| shown.parts), Some(vec![wanted.to_string()]));
     }
 
@@ -361,6 +378,24 @@ mod tests {
     fn reads_the_code_font_as_the_game_draws_it() {
         let img = fixture(include_bytes!("../tests/fixtures/code-font-2px.png"));
         assert_eq!(texts(&img, 2, |_| true).next().as_deref(), Some("奶妈 Speak 治疗 123 [雷霆之怒] ok"));
+    }
+
+    /// Rows of 20 glyphs at most, as the game would wrap the text: a space it wrapped at
+    /// is not drawn, and is only known to have been there where the row had room left.
+    #[test]
+    fn puts_back_a_space_the_game_wrapped_at_where_the_row_had_room() {
+        let first = format!("{START}{}{HOLE}一二三四五六七八九十一二三四", short(7)); // 19: room for one
+        let rows = [
+            first.as_str(),
+            "賊] says: 你在哪裡啊啊啊啊啊啊", // 19; its first two cannot be parted, so no room for them above
+            "快來旗子這裡快來旗子這裡快來旗子這裡快來", // 20; its first would have fitted above
+            &format!("來吧{END}"), // after a full row
+        ];
+        let wanted = "一二三四五六七八九十一二三四賊] says: 你在哪裡啊啊啊啊啊啊 快來旗子這裡快來旗子這裡快來旗子這裡快來來吧";
+        for size in 1..=3 {
+            let shown = read(&paint(&rows, size, (2 * size, 2), 150), size);
+            assert_eq!(shown, Some(Shown { number: 7, parts: vec![wanted.to_string()] }), "blocks of {size}");
+        }
     }
 
     /// A text the game wrapped into three rows, with blocks of 3 pixels: at a space, which

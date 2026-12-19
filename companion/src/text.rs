@@ -1,6 +1,11 @@
+/// True for a CJK ideograph.
+pub fn is_chinese(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
+}
+
 /// True when the text holds at least one CJK ideograph.
 pub fn has_chinese(text: &str) -> bool {
-    text.chars().any(|c| matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'))
+    text.chars().any(is_chinese)
 }
 
 #[cfg(test)]
