@@ -21,7 +21,7 @@ end)
 local DEFAULTS = {
     allLines = true,  -- also send lines without Chinese, shown untranslated in the overlay
     showLinks = true, -- add links after chat lines: translate again, explain, explain the name
-    sourceWindow = "", -- tab name of the chat window whose settings pick the lines sent; "" sends all
+    sourceWindow = "", -- tab name of the only chat window copied to the overlay; "" copies every one
     emptyWindow = "", -- tab name of the chat window kept empty for the overlay; "" keeps none
     repeatLines = 50, -- how many of the last chat lines the strip shows again while nothing new waits
     stripPosition = "topleft", -- the screen corner the strip is drawn in, or "custom"
@@ -167,6 +167,7 @@ local function ShowHelp()
     ns.Print("/tr /test  send a Chinese test line to the overlay, to check the pixel block and overlay")
     ns.Print("/tr /test 10  send that many short test lines (at most " .. TEST_MOST .. ")")
     ns.Print("/tr /demo  play a made-up Chinese conversation in your chat window, seen only by you")
+    ns.Print("/tr /hidden  send made-up lines the way chat hidden from addons goes, to check that way")
     ns.Print("/tr /probe  report which client features this addon found")
     ns.Print("/tr /help  this list")
 end
@@ -211,6 +212,10 @@ local commands = {
         ns.Demo()
         ns.Print("Playing a made-up conversation. Nothing is said in chat; only you see it.")
     end,
+    hidden = function()
+        ns.DemoKept()
+        ns.Print("Sending made-up lines through the text block, as chat hidden from addons goes. Only the overlay shows them.")
+    end,
     probe = function()
         local _, _, _, toc = GetBuildInfo()
         ns.Print("Interface " .. tostring(toc))
@@ -219,10 +224,9 @@ local commands = {
         ns.Print("Chat window positions: " .. tostring(ns.layoutSource))
         ns.Print("Panels over a chat window: " .. tostring(ns.coverSource))
         ns.Print("Options panel: " .. tostring(ns.optionsSource))
-        ns.Print("Lines sent: " .. ((ns.db.sourceWindow or "") == "" and "all chat" or ("what the " .. ns.db.sourceWindow .. " window shows")))
+        ns.Print("Lines sent: what " .. ((ns.db.sourceWindow or "") == "" and "every chat window shows" or ("the " .. ns.db.sourceWindow .. " window shows")))
         ns.Print("Chat window copying: " .. tostring(ns.mirrorSource))
-        ns.Print(ns.HiddenChat())
-        ns.Print(ns.PassedOver())
+        ns.Print(ns.KeptLines())
         ns.Print(ns.BlockState())
         ns.Print(ns.CommunityContent())
         ns.Print("Link clicks: " .. tostring(ns.linkSource))

@@ -84,16 +84,18 @@ local fullscreen = false
 function GetCVarBool(name) return name ~= "gxMaximize" or fullscreen end
 function GetAddOnMetadata() return "0.0.1" end
 function hooksecurefunc(object, name, hook)
+    if type(object) == "string" then object, name, hook = _G, object, name end
     local original = object[name]
     object[name] = function(...) original(...); hook(...) end
 end
-function Ambiguate(name) return name end
 function SendChatMessage(text, kind) said[#said + 1] = kind .. " " .. text end
 function ChatFrame_OpenChat(text) opened[#opened + 1] = text end
 local filters = {}
 function ChatFrame_AddMessageEventFilter(event, fn) filters[event] = fn end
 NUM_CHAT_WINDOWS = 2
 ChatFrame1, ChatFrame2 = ChatWindow(), ChatWindow()
+-- A whisper's own tab, which the game makes when the first whisper comes.
+function FCF_OpenTemporaryWindow() ChatFrame3 = ChatWindow() end
 local tabNames = { "General", "Pick" }
 function FCF_GetChatWindowInfo(i) return tabNames[i], 14 end
 ChatTypeInfo = {
@@ -104,7 +106,6 @@ RAID_CLASS_COLORS = { MAGE = { colorStr = "ff3fc7eb" } }
 local itemNames = { [4338] = "Mageweave Cloth" }
 function GetItemInfo(id) return itemNames[id] end
 C_QuestLog = { GetTitleForQuestID = function(id) return id == 681 and "Stromgarde Badges" or nil end }
-function GetPlayerInfoByGUID() return "Mage", "MAGE" end
 RED_FONT_COLOR = { r = 1, g = 0.125, b = 0.125 }
 local clickLink
 EventRegistry = {
@@ -149,15 +150,20 @@ local function Check(name, got, want)
     end
 end
 
--- A chat event as the game delivers it: through every chat window's filter, then to
--- the addon's own handler. Returns the lineID and the message as the filter left it.
+-- A line of player chat as the game delivers it: its event through a chat window's
+-- filter, then the window words the line around the message as the filter left it and
+-- adds it. Returns the lineID and that message.
+local WORDING = { CHAT_MSG_SAY = "%s says: ", CHAT_MSG_GUILD = "[Guild] %s: ", CHAT_MSG_CHANNEL = "%s: " }
 local lineID = 0
 local function Chat(event, text, channel, channelIndex)
     lineID = lineID + 1
     local args = { text, "Bob", "", channel or "", "", "", 0, channelIndex or 0, "", 0, lineID, "guid-1" }
     filters[event](nil, event, unpack(args))
     local _, shown = filters[event](nil, event, unpack(args))
-    ns.handlers[event](unpack(args))
+    local kind = event:sub(10)
+    local info = ChatTypeInfo[channelIndex and kind .. channelIndex or kind]
+    local name = "|Hplayer:Bob:" .. lineID .. ":" .. kind .. "|h[" .. (info.colorNameByClass and "|cff3fc7ebBob|r" or "Bob") .. "]|h"
+    ChatFrame1:AddMessage((channel and ("[" .. channel .. "] ") or "") .. WORDING[event]:format(name) .. (shown or text), info.r, info.g, info.b)
     return lineID, shown or text
 end
 
@@ -166,20 +172,37 @@ ns.SayVersion()
 Check("the version is told, with the one the game read at its start and the character", Frames(),
     { "V | " .. ns.VERSION .. " | 0.0.1 | Nors Darkraven" })
 
--- Chat events, with no chat window copied ------------------------------------------
+-- Every chat window, with none chosen -----------------------------------------------------
 
 Chat("CHAT_MSG_SAY", "hello |cffff0000red|r")
 Chat("CHAT_MSG_GUILD", "副本缺補")
 Chat("CHAT_MSG_CHANNEL", "wts |cffa335ee|Hitem:1|h[Sword]|h|r |TInterface\\icon:0|t", "2. Trade - City", 2)
-ns.handlers.CHAT_MSG_SYSTEM("Bob has come online.", "")
-ns.handlers.CHAT_MSG_MONSTER_YELL("You will die!", "Ragnaros")
-Check("each event's line is sent once, worded and colored as the game does", Frames(), {
-    "0 | [Bob] says:  | hello |cffff0000red|r | ffffff | Bob",
+ChatFrame1:AddMessage("Bob has come online.", 1, 1, 0)
+Check("each line a chat window shows is sent, worded and colored as the window does", Frames(), {
+    "0 |  | [Bob] says: hello |cffff0000red|r | ffffff | Bob",
     "1 | [Guild] [|cff3fc7ebBob|r]:  | 副本缺補 | 40ff40 | Bob\n"
-        .. "0 | [2. Trade - City] [Bob]:  | wts |cffa335ee[Sword]|r  | 0080ff | Bob\n"
-        .. "0 |  | Bob has come online. | ffff00 | \n"
-        .. "0 | Ragnaros yells:  | You will die! | ffffff | Ragnaros",
+        .. "0 |  | [2. Trade - City] [Bob]: wts |cffa335ee[Sword]|r  | 0080ff | Bob\n"
+        .. "0 |  | Bob has come online. | ffff00 | ",
 })
+
+-- A line reaches every window that shows it, one after the other; two lines that read
+-- the same reach each window twice.
+FCF_OpenTemporaryWindow()
+for _ = 1, 2 do
+    ChatFrame1:AddMessage("You receive loot: [Linen Cloth].", 1, 1, 0)
+    ChatFrame3:AddMessage("You receive loot: [Linen Cloth].", 1, 1, 0)
+end
+ChatFrame3:AddMessage("To [Bob]: on my way", 1, 0.5, 1)
+COMBATLOG = ChatFrame2
+ChatFrame2:AddMessage("Bob hits you for 5.", 1, 1, 1)
+COMBATLOG = nil
+Check("a line that several windows show is sent once, a whisper tab made later is copied too, and the combat log is not", Frames(), {
+    "0 |  | You receive loot: [Linen Cloth]. | ffff00 | ",
+    "0 |  | You receive loot: [Linen Cloth]. | ffff00 | \n0 |  | To [Bob]: on my way | ff80ff | ",
+})
+clock = clock + 1
+ChatFrame3:AddMessage("You receive loot: [Linen Cloth].", 1, 1, 0)
+Check("the same text a moment later is another line", Frames(), { "0 |  | You receive loot: [Linen Cloth]. | ffff00 | " })
 
 NaiMaSpeakDB.allLines = false
 Chat("CHAT_MSG_SAY", "plain")
@@ -187,7 +210,7 @@ Chat("CHAT_MSG_SAY", "缺坦")
 Check("without allLines only Chinese lines are sent", Frames(), { "1 | [Bob] says:  | 缺坦 | ffffff | Bob" })
 NaiMaSpeakDB.allLines = true
 
--- A copied chat window ----------------------------------------------------------------
+-- [T] links-- A copied chat window ----------------------------------------------------------------
 
 -- [T] links ------------------------------------------------------------------------------
 
@@ -198,8 +221,10 @@ Check("a Chinese line gets its two links", withLink,
 Check("other lines get none", plainLine, "no link here")
 Frames()
 -- The line as a chat window shows it, long after the addon forgot the message itself.
+ChatFrame1:Clear()
 ChatFrame1:AddMessage("|Hplayer:Bob:424242:GUILD|h[|cff3fc7ebBob|r]|h: " .. withLink, 0.25, 1, 0.25)
 ChatFrame1:AddMessage("|Hplayer:小明:424243:SAY|h[|cff3fc7eb小明|r]|h says: hi |Haddon:NaiMaSpeak:N:77|h[?N]|h", 1, 1, 1)
+Frames()
 ns.SendToStrip("0\t\twaiting 1")
 ns.SendToStrip("0\t\twaiting 2")
 clickLink("addon:NaiMaSpeak:T:" .. asked, ChatFrame1)
@@ -217,6 +242,7 @@ local _, hidden = filters.CHAT_MSG_COMMUNITIES_CHANNEL(nil, "CHAT_MSG_COMMUNITIE
 Check("a community channel's line, its message hidden, gets the name's link too", hidden, "|Kx37|k |Haddon:NaiMaSpeak:N:555556|h|cff66ccff[?N]|r|h")
 Frames()
 ChatFrame1:AddMessage("|HplayerCommunity:小明:57:1:17:15|h[小明]|h: " .. hidden, 1, 1, 1)
+Frames()
 clickLink("addon:NaiMaSpeak:N:555556", ChatFrame1)
 Check("and a click on it asks about the name", Frames(), { "N |  |  | ffffff | 小明" })
 Frames()
@@ -229,11 +255,11 @@ Check("no links with the option off", unlinked, "缺坦")
 NaiMaSpeakDB.showLinks = true
 Frames()
 
--- A copied chat window ----------------------------------------------------------------
+-- One chat window chosen ---------------------------------------------------------------
 
 NaiMaSpeakDB.sourceWindow = "Pick"
 local id, linked = Chat("CHAT_MSG_GUILD", "來打副本 |cffa335ee|Hitem:1|h[劍]|h|r")
-Check("events send nothing while a window is copied", Frames(), {})
+Check("another window's lines are not sent while one is chosen", Frames(), {})
 
 local function Shown(text, r, g, b) ChatFrame2:AddMessage(text, r or 1, g or 1, b or 1) end
 Shown("|Hchannel:GUILD|h[Guild]|h |Hplayer:Bob:" .. id .. ":GUILD|h[|cff3fc7ebBob|r]|h: " .. linked, 0.25, 1, 0.25)
@@ -244,7 +270,7 @@ Shown("12:31 |Hchannel:channel:8|h[8. Global]|h |HplayerCommunity:小明:57:1:17
 Shown("|Hplayer:小明:998:SAY|h[小明]|h says: {star} 缺坦")
 Shown("你獲得了物品", 1, 1, 0)
 Shown("|cnRED_FONT_COLOR:Low health|r and |cnNO_SUCH_COLOR:this|r")
-Check("the copied window's lines, split where the message starts", Frames(), {
+Check("the chosen window's lines, split where the message starts", Frames(), {
     "1 | [Guild] [|cff3fc7ebBob|r]:  | 來打副本 |cffa335ee[劍]|r | 40ff40 | Bob",
     "0 |  | |cff33ff99DBM|r: Pull in |cffffff005|r | ffffff | \n"
         .. "0 |  | 12:30 [小明] says: hello there | ffffff | 小明\n"
@@ -262,88 +288,33 @@ NaiMaSpeakDB.sourceWindow = ""
 
 -- Chat the game keeps from addons ----------------------------------------------------------
 
--- During a boss fight an event's text, speaker and GUID are secret values and no filter is
--- run; the game gives a line by its lineID once the fight is over.
-local SECRET, fight, tick = {}, true, nil
+-- During a boss fight or in a battleground a chat window is handed its lines as values
+-- to show, not to read, and so are a chat event's text and speaker.
+local SECRET = {}
 function issecretvalue(value) return value == SECRET end
-local spoken = { [9001] = { "副本缺補", "Bob", "guid-1" }, [9002] = { "gg", "Bob", "guid-1" } }
-local function Later(field)
-    return function(id) return fight and SECRET or (spoken[id] or {})[field] or "" end
-end
-C_ChatInfo = {
-    InChatMessagingLockdown = function() return fight end,
-    GetChatLineText = Later(1), GetChatLineSenderName = Later(2), GetChatLineSenderGUID = Later(3),
-}
-local newTicker = C_Timer.NewTicker
-C_Timer.NewTicker = function(_, fn) tick = fn; return { Cancel = function() tick = nil end } end
-local function Kept(event, id) ns.handlers[event](SECRET, SECRET, "", "", SECRET, "", 0, 0, "", 0, id, SECRET) end
--- The lines shown, each without its number, and the numbers.
+-- The lines shown, each without its number.
 local function Numbered()
-    local lines, numbers = {}, {}
-    for line in table.concat(Frames(), "\n"):gmatch("[^\n]+") do
-        lines[#lines + 1], numbers[#numbers + 1] = line:gsub(" | 17%d+$", ""), line:match(" | (17%d+)$")
-    end
-    return lines, table.concat(numbers, " ")
+    local lines = {}
+    for line in table.concat(Frames(), "\n"):gmatch("[^\n]+") do lines[#lines + 1] = line:gsub(" | 17%d+$", "") end
+    return lines
 end
 
 numbered = true
-Kept("CHAT_MSG_PARTY", 9001)
-Kept("CHAT_MSG_GUILD", 9002)
-Kept("CHAT_MSG_GUILD", 9002)
-ns.handlers.CHAT_MSG_SYSTEM(SECRET, "")
-local held, places = Numbered()
-Check("a hidden line of player chat takes its place at once, saying so", held, {
-    "0 | [Party]  | (hidden from addons for now; translated when the game allows it) | ffffff | ",
-    "0 | [Guild]  | (hidden from addons for now; translated when the game allows it) | 40ff40 | ",
+Check("a hidden event is left alone", filters.CHAT_MSG_SAY(nil, "CHAT_MSG_SAY", SECRET, SECRET, "", "", SECRET, "", 0, 0, "", 0, 9001, SECRET), false)
+ChatFrame1:AddMessage(SECRET, 0.25, 1, 0.25)
+ChatFrame3:AddMessage(SECRET, 0.25, 1, 0.25)
+ChatFrame1:AddMessage(SECRET, SECRET, SECRET, SECRET)
+Check("without the text block a hidden line says so, once for the windows that show it, in its color if that is told", Numbered(), {
+    "0 |  | (hidden from addons) | 40ff40 | ",
+    "0 |  | (hidden from addons) | ffffff | ",
 })
-tick()
-Check("nothing more is sent while the fight lasts", Frames(), {})
-fight = false
-tick()
-local read, same = Numbered()
-Check("once the game gives the lines they are sent as chat, to be translated", read, {
-    "1 | [Party] [Bob]:  | 副本缺補 | ffffff | Bob",
-    "0 | [Guild] [|cff3fc7ebBob|r]:  | gg | 40ff40 | Bob",
-})
-Check("under the numbers that held their places", same, places)
-Check("and the lines are no longer watched", tick, nil)
-
-fight = true
-Kept("CHAT_MSG_SAY", 9003)
-Frames()
-fight = false
-tick()
-Check("a line the game no longer has stays hidden", (Numbered()), { "0 |  | (hidden from addons) | ffffff | " })
-C_ChatInfo = nil
-Kept("CHAT_MSG_SAY", 9004)
-Check("as does every hidden line where the game cannot be asked", (Numbered()), { "0 |  | (hidden from addons) | ffffff | " })
-Check("the probe says how hidden chat fared", ns.HiddenChat(),
-    "Hidden chat: cannot be read back on this client; 0 waiting, 2 read back, 2 not read")
--- A copied chat window is handed the hidden lines it shows, whatever their kind: the
--- events are left alone. Without the text block such a line can only say it is hidden.
-NaiMaSpeakDB.sourceWindow = "Pick"
-Kept("CHAT_MSG_PARTY", 9005)
-ns.handlers.CHAT_MSG_SYSTEM(SECRET, "")
-Check("with a window copied, hidden events send nothing", Frames(), {})
-ChatFrame2:AddMessage(SECRET, 0.25, 1, 0.25)
+NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 1
+ChatFrame2:AddMessage(SECRET, 1, 1, 0)
 ChatFrame1:AddMessage(SECRET, 1, 1, 1)
-Check("and the window's hidden line says so, in its color", (Numbered()), { "0 |  | (hidden from addons) | 40ff40 | " })
-Check("the probe counts the hidden lines that got no place, and those of the window", ns.PassedOver(),
-    "Hidden lines passed over: SYSTEM (a kind not shown) 1; of the copied window, 0 shown by the text block and 1 not")
--- The game failing where a line is read: the line is given up and the watch goes on.
-NaiMaSpeakDB.sourceWindow, fight = "", true
-C_ChatInfo = { InChatMessagingLockdown = function() return fight end, GetChatLineText = Later(1), GetChatLineSenderName = Later(2) }
-Kept("CHAT_MSG_SAY", 9007)
-Frames()
-spoken[9007], fight, Ambiguate = { "好", "Bob" }, false, function() error("no such function") end
-tick()
-Check("a line that cannot be worded stays hidden", (Numbered()), { "0 |  | (hidden from addons) | ffffff | " })
-Check("and the probe says why", ns.HiddenChat():match("; failed: .*(no such function)$"), "no such function")
-tick()
-Check("and the watch ends with nothing left to read", tick, nil)
-C_ChatInfo, Ambiguate = nil, function(name) return name end
+Check("of a chosen window's hidden lines too, and no other's", Numbered(), { "0 |  | (hidden from addons) | ffff00 | " })
+Check("the probe counts them", ns.KeptLines(), "Lines hidden from addons: 0 shown by the text block and 3 not")
 NaiMaSpeakDB.sourceWindow = ""
-C_Timer.NewTicker, numbered, frames = newTicker, false, {}
+numbered, frames = false, {}
 
 -- The text block ---------------------------------------------------------------------------
 
@@ -372,65 +343,57 @@ Check("the font is asked for on a frame that is shown, without which the game do
     "Interface\\AddOns\\NaiMaSpeak\\Code.ttf")
 fontLoaded = true
 ns.InitBlock()
--- A community channel's message is a token only the game can turn into text.
-function ChatFrame_ResolvePrefixedChannelName(channel) return (channel:gsub("Community:%d+:%d+", "Guildies")) end
-local function Community(id)
+-- A community channel's message is a token only the game can turn into text: the
+-- window's line has the token where the message goes.
+local function Community(id, window)
     filters.CHAT_MSG_COMMUNITIES_CHANNEL(nil, "CHAT_MSG_COMMUNITIES_CHANNEL", "|Kv12|k", "小明", "", "1. Community:5:1", "", "", 0, 8, "", 0, id, "guid-2")
+    ;(window or ChatFrame1):AddMessage("12:31 [1. Guildies] |HplayerCommunity:小明:57:1:" .. id .. ":15|h[|cffc69b6d小明|r]|h: |Kv12|k", 1, 1, 1)
 end
 Community(555600)
-Community(555600)
 Check("a community channel's line goes out with a hole for its message, and where the text block is", Frames(), {
-    "B | -2 | 20 | 132 | 154 | 1\n1 | [1. Guildies] [小明]:  | " .. HOLE .. " | ffffff | 小明",
+    "B | -2 | 20 | 132 | 154 | 1\n1 | 12:31 [1. Guildies] [|cffc69b6d小明|r]:  | " .. HOLE .. " | ffffff | 小明",
 })
 Check("and the text block shows the token under the line's number", InBlock(), "// <number> / |Kv12|k //")
--- A community's message that is no token is sent like any channel's.
-filters.CHAT_MSG_COMMUNITIES_CHANNEL(nil, "CHAT_MSG_COMMUNITIES_CHANNEL", "副本缺補", "小明", "", "1. Community:5:1", "", "", 0, 8, "", 0, 555610, "guid-2")
-Check("a community channel's line that can be read goes out whole", Frames(), { "1 | [1. Guildies] [小明]:  | 副本缺補 | ffffff | 小明" })
--- A line hidden during a fight: its speaker and its text can be joined, not read.
+-- A line hidden during a fight goes to the text block whole, as the window words it: the
+-- line is one hole, and nothing is told of its kind or its speaker. It can be joined to
+-- other text, not read, so not compared either: one that follows a hidden line from
+-- another window may be that window's copy of it, and is marked (2) for the companion,
+-- which reads both, to tell.
 setmetatable(SECRET, { __concat = function(a, b) return (a == SECRET and "?" or a) .. (b == SECRET and "?" or b) end })
-Kept("CHAT_MSG_PARTY", 9100)
-Check("a line hidden during a fight has holes for its speaker and its text", Frames(), {
-    "1 | [Party] [" .. HOLE .. "]:  | " .. HOLE .. " | ffffff | " .. HOLE,
-})
-Check("which the text block shows", InBlock(), "// <number> / ? / ? //")
--- The player's own lines are kept back the same: a whisper sent, and an emote, which the
--- game words without a name around it.
-Kept("CHAT_MSG_WHISPER_INFORM", 9101)
-Kept("CHAT_MSG_EMOTE", 9102)
-Kept("CHAT_MSG_TEXT_EMOTE", 9103)
-ns.handlers.CHAT_MSG_SYSTEM(SECRET, "", "", "", "", "", 0, 0, "", 0, 9104)
-Check("a whisper sent and emotes hidden during a fight have their holes too", Frames(), {
-    "1 | To [" .. HOLE .. "]:  | " .. HOLE .. " | ffffff | " .. HOLE,
-    "1 | " .. HOLE .. "  | " .. HOLE .. " | ffffff | " .. HOLE,
-    "1 |  | " .. HOLE .. " | ffffff | ",
+ChatFrame1:AddMessage(SECRET, 1, 0.5, 1)
+ChatFrame3:AddMessage(SECRET, 1, 0.5, 1)
+ChatFrame1:AddMessage(SECRET, SECRET, SECRET, SECRET)
+ChatFrame1:AddMessage("a line that can be read", 1, 1, 1)
+ChatFrame3:AddMessage(SECRET, 1, 1, 1)
+clock = clock + 1
+ChatFrame1:AddMessage(SECRET, 1, 1, 1)
+Check("a hidden line is one hole, in the window's color if that is told, and marked where it may repeat the one before", Frames(), {
+    "1 |  | " .. HOLE .. " | ff80ff | ",
+    "2 |  | " .. HOLE .. " | ff80ff | \n1 |  | " .. HOLE .. " | ffffff | \n0 |  | a line that can be read | ffffff | \n"
+        .. "1 |  | " .. HOLE .. " | ffffff | \n1 |  | " .. HOLE .. " | ffffff | ",
 })
 -- Of the lines waiting for the text block, the newest goes first.
-Check("an emote of the game's is its message alone in the text block", InBlock(),
-    "// <number> / ? / ? //\n// <number> / ? //\n// <number> / ? / ? //")
--- A copied chat window's hidden line goes to the text block whole, as the window words
--- it: the line is one hole, and nothing is told of its kind or its speaker.
-NaiMaSpeakDB.sourceWindow, blockShown = "Pick", {}
-Kept("CHAT_MSG_WHISPER_INFORM", 9105)
-ChatFrame2:AddMessage(SECRET, 1, 0.5, 1)
-ChatFrame2:AddMessage(SECRET, SECRET, SECRET, SECRET)
-Check("a copied window's hidden line is one hole, in the window's color if that is told", Frames(), {
-    "1 |  | " .. HOLE .. " | ff80ff | ",
-    "1 |  | " .. HOLE .. " | ffffff | ",
-})
-Check("which the text block fills with the line as the window words it", InBlock(), "// <number> / ? //\n// <number> / ? //")
-Check("and the probe counts them", ns.PassedOver():match("; (.*)$"), "of the copied window, 2 shown by the text block and 1 not")
-NaiMaSpeakDB.sourceWindow, blockShown = "", {}
--- A copied chat window's line, as the window words it.
+Check("which the text block fills with the line as the window words it", InBlock(),
+    "// <number> / ? //\n// <number> / ? //\n// <number> / ? //\n// <number> / ? //\n// <number> / ? //")
+Check("and the probe counts them", ns.KeptLines(), "Lines hidden from addons: 5 shown by the text block and 3 not")
 -- Where the block is was told with the first line; it is told again after a while.
 NaiMaSpeakDB.sourceWindow, clock = "Pick", clock + 5
-ChatFrame2:AddMessage("12:31 [8. Global] |HplayerCommunity:小明:57:1:17:15|h[小明]|h: |Kx37|k", 1, 1, 1)
-Community(555601)
-Check("a copied window's line has the hole where the window shows the token", Frames(), {
-    "B | -2 | 20 | 132 | 154 | 1\n1 | 12:31 [8. Global] [小明]:  | " .. HOLE .. " | ffffff | 小明",
+Community(555601, ChatFrame2)
+Check("a chosen window's line has the hole where the window shows the token", Frames(), {
+    "B | -2 | 20 | 132 | 154 | 1\n1 | 12:31 [1. Guildies] [|cffc69b6d小明|r]:  | " .. HOLE .. " | ffffff | 小明",
 })
-Check("and the event's line is left to the window", InBlock(), "// <number> / |Kx37|k //")
+Check("which the text block shows", InBlock(), "// <number> / |Kv12|k //")
 Check("a hole a player types is no hole", ns.Markup("a" .. HOLE .. "b"), "ab")
 NaiMaSpeakDB.sourceWindow = ""
+-- The made-up lines of /tr /hidden take the same way.
+SlashCmdList.NAIMASPEAK("/hidden")
+local demo = Frames()
+Check("/tr /hidden sends a whisper, then five more lines, the last of them from two windows",
+    { demo[1], #table.concat(demo, "\n"):gsub("[^\n]+", ""), demo[#demo]:match("\n(2 [^\n]*)$") },
+    { "1 |  | " .. HOLE .. " | ff80ff | ", 6, "2 |  | " .. HOLE .. " | 40ff40 | " })
+local long = table.concat(blockShown, "\n"):match("%[Instance Leader%][^\n]*")
+Check("one of them as long as chat allows", { #long:match(": (.*)\239\191\187$"), long:sub(-11, -4) }, { 255, "g, done." })
+blockShown = {}
 -- The strip shows its last lines again while nothing new waits, and with such a line the
 -- text block shows again what goes in its holes, for a companion that was not looking.
 numbered, ns.db.repeatLines = true, 1
@@ -442,7 +405,7 @@ Check("the text block shows a line again when the strip repeats it, under the li
     "// " .. number .. " / |Kv12|k //\n// " .. number .. " / |Kv12|k //")
 numbered, ns.db.repeatLines = false, 0
 Frames()
-Check("the probe says how the text block fares", ns.BlockState(), "Text block: ready; shown 10 times")
+Check("the probe says how the text block fares", ns.BlockState(), "Text block: ready; shown 16 times")
 
 -- Markup helpers -----------------------------------------------------------------------
 
@@ -455,7 +418,7 @@ Chat("CHAT_MSG_SAY", "收|cffffffff|Hitem:4338::::::::60:::::|h[魔紋布]|h|r �
 Chat("CHAT_MSG_SAY", "|cffffffff|Hitem:9999::::|h[不明之物]|h|r")
 Check("a link is named as this client names the thing, where the game knows it", Frames(), {
     "1 | [Bob] says:  | 收|cffffffff[Mageweave Cloth]|r 和 |cffffff00[[37] Stromgarde Badges]|r | ffffff | Bob",
-    "1 | [Bob] says:  | |cffffffff[不明之物]|r | ffffff | Bob",
+    "1 | [Bob] says: |cffffffff | [不明之物]|r | ffffff | Bob",
 })
 
 -- A link the game names a moment later: the line reads differently when the strip
@@ -613,6 +576,7 @@ ChatFrame2:AddMessage("Total time played: 3 days")
 ChatFrame1:AddMessage("hello")
 Check("and so is every line added to it", #ChatFrame2.added, 0)
 Check("other tabs keep theirs", ChatFrame1.added[#ChatFrame1.added][1], "hello")
+Frames()
 ns.db.sourceWindow = "Pick"
 ChatFrame2:AddMessage("[Guild] [Bob]: 副本缺補", 0.25, 1, 0.25)
 ns.db.sourceWindow = ""
@@ -714,6 +678,7 @@ GetPhysicalScreenSize = screen
 Check("and one dropped past the edge stays on the screen", Origin(), right .. ",0")
 NaiMaSpeakDB.stripPosition = "topleft"
 
+Frames()
 ns.OptionsMenu()
 Check("without the game's menus, the options menu shows the companion app's window", Frames(), { "C | settings" })
 local entries = {}
@@ -742,14 +707,18 @@ Check("Chinese numbers", table.concat(numbers, " "), "一 九 十 十一 二十 
 
 -- The demo ----------------------------------------------------------------------------------
 
+-- In the game the main chat window is the first.
 Frames()
-printed = {}
+local main = DEFAULT_CHAT_FRAME
+DEFAULT_CHAT_FRAME = ChatFrame1
+ChatFrame1:Clear()
 ns.Demo()
 local demo = table.concat(Frames(), "\n")
+DEFAULT_CHAT_FRAME = main
 Check("the demo's lines reach the overlay as chat does", demo:match("^[^\n]*"),
     "1 | [1. General - Undercity] [奶茶 半糖]:  | 血色修道院 教堂 缺坦缺DD 有補 來的密我 | ffbfbf | 奶茶 半糖")
 Check("all of them, the one without Chinese too", select(2, demo:gsub("[^\n]+", "")), 12)
-Check("and are added to the chat window with their links", printed[1]:match("|Haddon.*$"),
+Check("and are added to the chat window with their links", ChatFrame1.added[1][1]:match("|Haddon.*$"),
     "|Haddon:NaiMaSpeak:T:1073741825|h|cff66ccff[T]|r|h|Haddon:NaiMaSpeak:E:1073741825|h|cff66ccff[?]|r|h"
         .. "|Haddon:NaiMaSpeak:N:1073741825|h|cff66ccff[?N]|r|h")
 

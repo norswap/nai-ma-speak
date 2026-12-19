@@ -243,7 +243,7 @@ mod tests {
 
     fn chat(line: &str) -> (UiEvent, Option<Job>) {
         match parse(line) {
-            Some(Message::Chat { line, handling }) => chat_line(7, line, handling),
+            Some(Message::Chat { line, handling, .. }) => chat_line(7, line, handling),
             other => panic!("{other:?}"),
         }
     }

@@ -199,6 +199,7 @@ There are some extra internal / troubleshooting commands:
 | --- | --- |
 | `/tr /test 10` | Send that many test lines, to the overlay only as well |
 | `/tr /demo` | Play a made-up Chinese conversation in your chat window, seen only by you, to try the overlay when chat is quiet |
+| `/tr /hidden` | Send made-up lines to the overlay the way chat hidden from AddOns goes (through the text block), to check that way outside a battleground |
 | `/tr /probe` | Report which client features the AddOn found |
 
 ## More Nerdy Details

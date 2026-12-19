@@ -2,10 +2,10 @@
 //! lines separated by "\n", and each line is fields separated by tabs. The first field
 //! says what the line is:
 //!
-//! - `0`, `1`, `T`, `E` or `N`, then prefix, body, `rrggbb`, the speaker's name and,
-//!   for `0` and `1`, the line's number (see `ChatLine::number`): a chat line. A number
-//!   that comes again with other text is the same line worded anew, to take its place.
-//!   Prefix and body carry WoW color codes and together make the line as the
+//! - `0`, `1`, `2`, `T`, `E` or `N`, then prefix, body, `rrggbb`, the speaker's name and,
+//!   for `0`, `1` and `2`, the line's number (see `ChatLine::number`): a chat line. A
+//!   number that comes again with other text is the same line worded anew, to take its
+//!   place. Prefix and body carry WoW color codes and together make the line as the
 //!   game shows it, in that color. With `0` the line is shown as it is; with `1` its
 //!   body is to be translated. `T`, `E` and `N` are a line the player clicked a link on,
 //!   handled ahead of the others: [T] to translate it again, [?] to explain it word by
@@ -14,7 +14,9 @@
 //!   addon; what goes in them comes by the text block (see `block`), under the line's
 //!   number. A speaker that is a hole is what goes in the first. A line that is one hole
 //!   and nothing else is a chat window's whole line, kept back: the companion parts it
-//!   into speaker and message (see `ChatLine::filled`).
+//!   into speaker and message (see `ChatLine::filled`). `2` is such a line, to be
+//!   translated like `1`, that may be another chat window's copy of the line numbered
+//!   one less, which the addon cannot tell: it is dropped if it reads the same.
 //! - `B`, then the left, top, width and height of the text block, in game pixels from
 //!   the strip's top-left corner, and the side of a block of its glyphs, in game pixels;
 //!   sent when the block first shows a line, when it has moved, and every few seconds
@@ -37,7 +39,8 @@ use crate::markup::{self, ChatLine};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
-    Chat { line: ChatLine, handling: Handling },
+    /// `may_repeat`: the line is dropped if it reads the same as the one numbered before it.
+    Chat { line: ChatLine, handling: Handling, may_repeat: bool },
     Windows(Vec<ChatWindow>),
     TextBlock(TextBlock),
     Wheel { name: String, count: i64 },
@@ -113,10 +116,10 @@ pub fn parse(line: &str) -> Option<Message> {
         "C" if rest == "reply" => Some(Message::Command(Command::OpenReply)),
         "C" if rest == "settings" => Some(Message::Command(Command::OpenSettings)),
         "R" if !rest.trim().is_empty() => Some(Message::Command(Command::Reply(rest.trim().to_string()))),
-        "0" | "1" | "T" | "E" | "N" => {
+        "0" | "1" | "2" | "T" | "E" | "N" => {
             let handling = match kind {
                 "0" => Handling::Show,
-                "1" => Handling::Translate,
+                "1" | "2" => Handling::Translate,
                 "T" => Handling::TranslateFirst,
                 "E" => Handling::Explain,
                 _ => Handling::ExplainName,
@@ -129,7 +132,7 @@ pub fn parse(line: &str) -> Option<Message> {
             let (prefix, body) = (markup::parse(prefix, &mut open), markup::parse(body, &mut open));
             let number = fields.next().and_then(|number| number.parse().ok());
             let line = ChatLine { speaker, color, prefix, body, number };
-            Some(Message::Chat { line, handling })
+            Some(Message::Chat { line, handling, may_repeat: kind == "2" })
         }
         _ => None,
     }
@@ -163,23 +166,25 @@ pub mod tests {
 
     #[test]
     fn reads_chat_lines() {
-        let Some(Message::Chat { line, handling: Handling::Translate }) = parse("1\t[|cff3fc7ebLili|r]: \t缺 |cffa335ee[劍]|r\t40ff40\tLili\t1700000000007") else {
+        let Some(Message::Chat { line, handling: Handling::Translate, may_repeat: false }) = parse("1\t[|cff3fc7ebLili|r]: \t缺 |cffa335ee[劍]|r\t40ff40\tLili\t1700000000007") else {
             panic!("a chat line to translate");
         };
         assert_eq!((line.color, line.speaker.as_str(), line.number), ([0x40, 0xff, 0x40], "Lili", Some(1700000000007)));
         assert_eq!(line.prefix[1], markup::Span { text: "Lili".into(), color: Some([0x3f, 0xc7, 0xeb]) });
         assert_eq!(markup::plain(&line.body), "缺 [劍]");
         // Without a color the line is white, and 0 asks for no translation.
-        let Some(Message::Chat { line, handling: Handling::Show }) = parse("0\t[Party] Lili: \t副本缺T 速来") else {
+        let Some(Message::Chat { line, handling: Handling::Show, .. }) = parse("0\t[Party] Lili: \t副本缺T 速来") else {
             panic!("a chat line shown as it is");
         };
         assert_eq!((markup::plain(&line.prefix), line.color, line.speaker.as_str()), ("[Party] Lili: ".into(), [255; 3], ""));
-        let Some(Message::Chat { line, handling: Handling::ExplainName }) = parse("N\t\t\tffffff\t小明") else {
+        let Some(Message::Chat { line, handling: Handling::ExplainName, .. }) = parse("N\t\t\tffffff\t小明") else {
             panic!("a name to explain");
         };
         assert_eq!((line.speaker.as_str(), line.number), ("小明", None));
         assert!(matches!(parse("T\t\t缺坦\tffffff"), Some(Message::Chat { handling: Handling::TranslateFirst, .. })));
         assert!(matches!(parse("E\t\t缺坦\tffffff"), Some(Message::Chat { handling: Handling::Explain, .. })));
+        // A chat window's hidden line that may be another window's copy of the one before.
+        assert!(matches!(parse("2\t\t\u{fffc}\tffffff\t\t1700000000008"), Some(Message::Chat { handling: Handling::Translate, may_repeat: true, .. })));
         let addon = AddonVersion { running: "0.4.0".into(), listed: "0.3.0".into() };
         assert_eq!(parse("V\t0.4.0\t0.3.0"), Some(Message::Version { addon: addon.clone(), character: String::new() }));
         assert_eq!(parse("V\t0.4.0\t0.3.0\tNors Darkraven"), Some(Message::Version { addon, character: "Nors Darkraven".into() }));

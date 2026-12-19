@@ -7,7 +7,7 @@ use crate::block;
 use crate::markup::ChatLine;
 use crate::protocol::{self, Handling, Message, TextBlock};
 use crate::worker::{Job, UiEvent, UiSender};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -474,6 +474,87 @@ const HAD_MOST: usize = 2000;
 /// For how many lines what the text block showed is remembered.
 const FILLED_MOST: usize = 200;
 
+/// The chat lines had, by their numbers, and what the text block has shown to go in the
+/// holes of which line. A line and what goes in its holes come by different ways, either
+/// one first.
+#[derive(Default)]
+struct Chat {
+    /// For dropping the addon's repeats: the lines shown before a restart, then each one
+    /// as it comes.
+    had: BTreeMap<u64, (ChatLine, Handling)>,
+    filled: BTreeMap<u64, Vec<String>>,
+    /// The lines that may repeat the one numbered before them, until the text block has
+    /// shown both and so told.
+    untold: BTreeSet<u64>,
+}
+
+impl Chat {
+    /// Takes a line off the strip and gives it as it is to be shown now, if it is: with
+    /// what the text block has shown for it, or with its holes. Not one had already: a
+    /// number that comes again with another line is that line worded anew (the game has
+    /// since named a link in it) and takes its place, but a line with holes is a line's
+    /// first wording, and does not take the place of one had since or shown before a
+    /// restart. Nor yet a line that may repeat the one before it.
+    fn line(&mut self, line: ChatLine, handling: Handling, may_repeat: bool) -> Option<ChatLine> {
+        let Some(number) = line.number else { return Some(line) };
+        if self.had.get(&number).is_some_and(|(known, _)| *known == line || line.has_holes()) {
+            return None;
+        }
+        self.had.insert(number, (line.clone(), handling));
+        while self.had.len() > HAD_MOST {
+            if let Some((oldest, _)) = self.had.pop_first() {
+                self.untold.remove(&oldest);
+            }
+        }
+        if may_repeat {
+            self.untold.insert(number);
+            return self.told(number).map(|(line, _)| line);
+        }
+        Some(line.filled(self.filled.get(&number).map_or(&[], Vec::as_slice)))
+    }
+
+    /// A line that may repeat the one before it, once the text block has shown both: the
+    /// line to show, or none if the two read the same. That one is another chat window's
+    /// copy of a line had, and is kept as read, never to be shown.
+    fn told(&mut self, number: u64) -> Option<(ChatLine, Handling)> {
+        let (parts, before) = (self.filled.get(&number)?, self.filled.get(&number.checked_sub(1)?)?);
+        let (line, handling) = self.had.get_mut(&number)?;
+        self.untold.remove(&number);
+        *line = line.filled(parts);
+        if parts == before {
+            crate::diag::log(format!("text block: line {number} reads as the one before it, another chat window's copy, and is dropped"));
+            return None;
+        }
+        Some((line.clone(), *handling))
+    }
+
+    /// Whether a line had waits for what the text block shows for it.
+    fn misses(&self, number: u64) -> bool {
+        self.had.get(&number).is_some_and(|(line, _)| line.has_holes())
+    }
+
+    /// Takes what the text block shows for a line and gives the lines that can now be
+    /// shown: that line with its holes filled, if it has come, and the next if it waited
+    /// to be told from this one.
+    fn read(&mut self, shown: block::Shown) -> Vec<(ChatLine, Handling)> {
+        let number = shown.number;
+        let mut lines = Vec::new();
+        if !self.untold.contains(&number) {
+            lines.extend(self.had.get(&number).filter(|(line, _)| line.has_holes()).map(|(line, handling)| (line.filled(&shown.parts), *handling)));
+        }
+        self.filled.insert(number, shown.parts);
+        while self.filled.len() > FILLED_MOST {
+            self.filled.pop_first();
+        }
+        for number in [number, number + 1] {
+            if self.untold.contains(&number) {
+                lines.extend(self.told(number));
+            }
+        }
+        lines
+    }
+}
+
 /// Sets the Status tab's line about the strip, unless it says that already.
 /// What the Status tab says while no strip is on any screen.
 pub const LOOKING: &str = "Looking for the pixel block. In game, type /tr /test.";
@@ -512,21 +593,12 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
         let mut locked: Option<(usize, Lock)> = None;
         let mut last_seen: Option<(u8, u16)> = None;
         let mut next_line: u64 = 1;
-        // The chat lines already had, by their numbers, for dropping the addon's repeats:
-        // those shown before a restart, then each one as it comes. A number that comes
-        // again with another line is that line worded anew (the game has since named a
-        // link in it), and goes on to take its place.
-        let mut had: BTreeMap<u64, (ChatLine, Handling)> = crate::backlog::load(restored)
-            .into_iter()
-            .filter_map(|kept| Some((kept.line.number?, (kept.line, Handling::Show))))
-            .collect();
-        // Where the addon's text block is, once it has said, and what the block has shown
-        // to go in the holes of which line. A line and what goes in its holes come by
-        // different ways, either one first.
+        let restored = crate::backlog::load(restored).into_iter().filter_map(|kept| Some((kept.line.number?, (kept.line, Handling::Show))));
+        let mut chat = Chat { had: restored.collect(), ..Chat::default() };
+        // Where the addon's text block is, once it has said.
         let mut text_block: Option<TextBlock> = None;
         // The last line of an earlier run: what such lines miss, the game shows no more.
-        let restored_last = had.keys().next_back().copied();
-        let mut filled: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        let restored_last = chat.had.keys().next_back().copied();
         // For the Status tab: how many texts were read, and the last one's line and
         // whether it filled that line.
         let (mut read, mut last_read): (u64, Option<(u64, bool)>) = (0, None);
@@ -617,18 +689,14 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
             let place = format!("on screen {} at {},{}", index + 1, lock.x, lock.y);
             // Finding the strip takes its three sync blocks; reading it takes every block.
             let Look { decoded, seen, shown } = read_locked(monitor, lock, text_block);
-            if let Some(shown) = shown.filter(|shown| filled.get(&shown.number) != Some(&shown.parts)) {
-                let missing = had.get(&shown.number).filter(|(line, _)| line.has_holes());
+            if let Some(shown) = shown.filter(|shown| chat.filled.get(&shown.number) != Some(&shown.parts)) {
+                let missing = chat.misses(shown.number);
                 // The log names the line and counts; never the chat.
-                crate::diag::log(format!("text block: read {} parts for line {}, which {}", shown.parts.len(), shown.number, if missing.is_some() { "they fill" } else { "has not come or misses no text" }));
+                crate::diag::log(format!("text block: read {} parts for line {}, which {}", shown.parts.len(), shown.number, if missing { "they fill" } else { "has not come or misses no text" }));
                 read += 1;
-                last_read = Some((shown.number, missing.is_some()));
-                if let Some((line, handling)) = missing {
-                    show(&mut next_line, line.filled(&shown.parts), *handling, &jobs, &asked, &ui);
-                }
-                filled.insert(shown.number, shown.parts);
-                while filled.len() > FILLED_MOST {
-                    filled.pop_first();
+                last_read = Some((shown.number, missing));
+                for (line, handling) in chat.read(shown) {
+                    show(&mut next_line, line, handling, &jobs, &asked, &ui);
                 }
             }
             // Once the strip has stayed unreadable a while, what was captured at its place
@@ -693,24 +761,12 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
                                     ui.send(UiEvent::AddonVersion(addon));
                                     ui.send(UiEvent::Character(character));
                                 }
-                                Message::Chat { line, handling } => {
-                                    if let Some(number) = line.number {
-                                        // A line with holes is a line's first wording: it does
-                                        // not take the place of one had since, read back whole,
-                                        // or of what was shown before a restart.
-                                        if had.get(&number).is_some_and(|(known, _)| *known == line || line.has_holes()) {
-                                            continue;
-                                        }
-                                        had.insert(number, (line.clone(), handling));
+                                Message::Chat { line, handling, may_repeat } => {
+                                    let holes = line.has_holes();
+                                    let Some(line) = chat.line(line, handling, may_repeat) else { continue };
+                                    if let Some(last) = last_read.as_mut().filter(|last| line.number == Some(last.0)) {
+                                        last.1 = holes;
                                     }
-                                    while had.len() > HAD_MOST {
-                                        had.pop_first();
-                                    }
-                                    let parts = line.number.and_then(|number| filled.get(&number));
-                                    if let Some(last) = last_read.as_mut().filter(|last| parts.is_some() && line.number == Some(last.0)) {
-                                        last.1 = line.has_holes();
-                                    }
-                                    let line = line.filled(parts.map_or(&[], Vec::as_slice));
                                     show(&mut next_line, line, handling, &jobs, &asked, &ui);
                                 }
                             }
@@ -728,8 +784,8 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
                 }
             }
             if let Some(block) = text_block {
-                let came = had.range(restored_last.map_or(0, |last| last + 1)..);
-                let waiting = came.filter(|(number, (line, _))| line.has_holes() && !filled.contains_key(number)).count();
+                let came = chat.had.range(restored_last.map_or(0, |last| last + 1)..);
+                let waiting = came.filter(|(number, (line, _))| line.has_holes() && !chat.filled.contains_key(number)).count();
                 let (status, detail) = block_note(block.rect, read, last_read, waiting);
                 if detail != block_told {
                     ui.send(UiEvent::TextBlock { status, detail: detail.clone() });
@@ -745,6 +801,78 @@ pub fn spawn(jobs: Sender<Job>, asked: Sender<Job>, ui: UiSender, restored: u64)
 mod tests {
     use super::*;
     use xcap::image::Rgba;
+
+    /// A strip line read into `chat`: what is shown for it, as plain text.
+    fn strip_line(chat: &mut Chat, text: &str) -> Option<String> {
+        let Some(Message::Chat { line, handling, may_repeat }) = protocol::parse(text) else { panic!("{text}") };
+        chat.line(line, handling, may_repeat).map(|line| crate::markup::plain(&line.prefix) + &crate::markup::plain(&line.body))
+    }
+
+    /// What the text block shows for a line, read into `chat`: the lines shown for it, as plain text.
+    fn block_text(chat: &mut Chat, number: u64, text: &str) -> Vec<String> {
+        let lines = chat.read(block::Shown { number, parts: vec![text.to_string()] });
+        lines.iter().map(|(line, _)| crate::markup::plain(&line.prefix) + &crate::markup::plain(&line.body)).collect()
+    }
+
+    /// A chat window's hidden line as the addon sends it: one hole, marked or not as one
+    /// that may repeat the line before.
+    fn hidden(kind: u8, number: u64) -> String {
+        format!("{kind}\t\t\u{fffc}\tffffff\t\t{number}")
+    }
+
+    #[test]
+    fn a_line_and_what_fills_its_holes_come_in_either_order() {
+        let mut chat = Chat::default();
+        assert_eq!(strip_line(&mut chat, &hidden(1, 10)).as_deref(), Some("\u{fffc}"), "shown with its hole until the text block is read");
+        assert_eq!(strip_line(&mut chat, &hidden(1, 10)), None, "the addon's repeat of it is dropped");
+        assert!(chat.misses(10));
+        assert_eq!(block_text(&mut chat, 10, "[Party] [Nors Darkraven]: 副本缺補"), ["[Party] [Nors Darkraven]: 副本缺補"]);
+        assert_eq!(block_text(&mut chat, 11, "[Guild] [Nors Darkraven]: 來"), [""; 0], "its line has not come");
+        assert_eq!(strip_line(&mut chat, &hidden(1, 11)).as_deref(), Some("[Guild] [Nors Darkraven]: 來"));
+        // A line read whole takes the place of the one with holes, which does not come back.
+        assert_eq!(strip_line(&mut chat, "1\t[Party] [Nors Darkraven]: \t副本缺補\tffffff\tNors Darkraven\t10").as_deref(), Some("[Party] [Nors Darkraven]: 副本缺補"));
+        assert_eq!(strip_line(&mut chat, &hidden(1, 10)), None);
+        assert_eq!(strip_line(&mut chat, "T\t\t缺坦\tffffff").as_deref(), Some("缺坦"), "a line asked for has no number and is always shown");
+    }
+
+    /// Two chat windows that show the same hidden line each send it; the addon cannot
+    /// compare them, and marks the second.
+    #[test]
+    fn a_hidden_line_that_reads_as_the_one_before_is_another_window_s_copy() {
+        let (said, other) = ("[Instance] [Nors Darkraven]: 集合", "[Instance] [Nors Darkraven]: 打旗");
+        // Lines first, then their texts in the order the addon shows them.
+        let mut chat = Chat::default();
+        assert_eq!(strip_line(&mut chat, &hidden(1, 20)).as_deref(), Some("\u{fffc}"));
+        assert_eq!(strip_line(&mut chat, &hidden(2, 21)), None, "not shown until it is told from the one before");
+        assert_eq!(block_text(&mut chat, 20, said), [said]);
+        assert_eq!(block_text(&mut chat, 21, said), [""; 0], "the copy is dropped");
+        assert_eq!(strip_line(&mut chat, &hidden(2, 21)), None, "and stays so when the addon repeats it");
+        assert_eq!(block_text(&mut chat, 21, other), [""; 0], "whatever is read for it later");
+        assert!(!chat.misses(21), "nor does it count as waiting for the text block");
+        // The texts first, the newer one before the older, as when both wait for the block.
+        let mut chat = Chat::default();
+        assert_eq!(block_text(&mut chat, 21, said), [""; 0]);
+        assert_eq!(block_text(&mut chat, 20, said), [""; 0]);
+        assert_eq!(strip_line(&mut chat, &hidden(1, 20)).as_deref(), Some(said));
+        assert_eq!(strip_line(&mut chat, &hidden(2, 21)), None);
+        // The copy's text read before the first line's.
+        let mut chat = Chat::default();
+        strip_line(&mut chat, &hidden(1, 20));
+        strip_line(&mut chat, &hidden(2, 21));
+        assert_eq!(block_text(&mut chat, 21, said), [""; 0], "waits for the line before");
+        assert_eq!(block_text(&mut chat, 20, said), [said]);
+        // Another line said in the same instant, which only the second window shows.
+        let mut chat = Chat::default();
+        strip_line(&mut chat, &hidden(1, 20));
+        strip_line(&mut chat, &hidden(2, 21));
+        assert_eq!(block_text(&mut chat, 21, other), [""; 0]);
+        assert_eq!(block_text(&mut chat, 20, said), [said, other], "both are shown once both are read");
+        assert_eq!(strip_line(&mut chat, &hidden(2, 21)), None);
+        // Three windows: each copy is compared with the one before it, dropped or not.
+        let mut chat = Chat::default();
+        (20..23).for_each(|number| drop(strip_line(&mut chat, &hidden(if number == 20 { 1 } else { 2 }, number))));
+        assert_eq!((20..23).flat_map(|number| block_text(&mut chat, number, said)).collect::<Vec<_>>(), [said]);
+    }
 
     /// Rust copy of Strip.lua's encoder with the palette row after the frame, for tests only.
     fn encode(seq: u8, text: &str) -> Vec<u8> {

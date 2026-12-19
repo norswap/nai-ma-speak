@@ -44,11 +44,11 @@ local function Build()
     local source = Settings.RegisterAddOnSetting(category, "NaiMaSpeak_sourceWindow", "sourceWindow", ns.db,
         Settings.VarType.String, "Lines sent to the overlay", NONE)
     Settings.CreateDropdown(category, source,
-        WindowOptions("sourceWindow", "All chat", function(name) return "Copy the \"" .. name .. "\" window" end,
-            "all chat is sent"),
-        "Send player chat and the game's own messages as they arrive, or copy one chat window: "
-        .. "every line it shows, worded and colored the same, including what other addons print. "
-        .. "Pick the message types and channels in that window's own settings "
+        WindowOptions("sourceWindow", "Every chat window", function(name) return "Only the \"" .. name .. "\" window" end,
+            "every window is copied"),
+        "Copy every chat window but the combat log, or only one. A line is sent as the window "
+        .. "shows it, worded and colored the same, and what other addons print is sent too. "
+        .. "To pick the message types and channels, copy one window and change its own settings "
         .. "(right-click its tab, Settings). Its tab does not have to be selected, "
         .. "so a spare tab can serve just to make the selection.")
 
