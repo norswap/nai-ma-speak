@@ -144,6 +144,10 @@ Other stuff:
 - **For community channels, battlegrounds, arenas, mythic runs, and dungeon combat, the links are not listed in the
   link panel.** The addon cannot access the text directly, and the companion cannot send data back to the game.
 
+- In those same situations, a space is occasionally lost from a line (e.g. a player name `月光 小賊` shown as
+  `月光小賊`). This is unavoidable: hidden text is written to the text block line wrapping can drop a space that would
+  land at the end of a line in the text block.
+
 - Non-LLM services do not support the explanation modes (`[?]` and `[?N]`).
 
 - Non-LLM services cannot take hints, so they do not benefit from the built-in knowledge of WoW slang, locations and
